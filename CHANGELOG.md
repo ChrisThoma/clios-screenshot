@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-07-16
+
+### Added
+- `--udid` now composes with `--auto`: the chain is pinned to the device
+  leg (mirror and remote report a skip in `attempts` explaining why), and
+  only the exact identifier satisfies the probe — no silent fallback to a
+  different phone.
+- `config --json` and `config dir <path> --json`: the destination layers
+  (`env_dir`, `configured_dir`, `effective_dir`) as one JSON object, and
+  JSON usage errors for the `config` subcommand.
+- A Claude Code agent skill at `skills/clios-screenshot/` built on the
+  `--auto --json` interface; install by symlinking it into
+  `~/.claude/skills/`.
+
+### Changed
+- Clipboard and remote captures write atomically (temp file + rename), so
+  an interrupted capture can never truncate an existing screenshot or
+  expose a partial image.
+- `--delay`, `--interval`, and `--wait` are bounded at 86400 seconds;
+  oversized values are `usage` errors instead of Duration-arithmetic
+  panics that broke the `--json` error contract.
+
+### Fixed
+- `--last` no longer picks a directory (or other non-file) whose name
+  matches the screenshot pattern.
+- `setup` rejects multiple section arguments instead of silently using
+  the last one.
+
 ## [0.4.0] - 2026-07-16
 
 ### Added
@@ -63,6 +91,7 @@ All notable changes to this project are documented here. The format follows
   with a zero-dependency Rust binary. The saved PNG's absolute path is
   always the last line on stdout.
 
+[0.5.0]: https://github.com/ChrisThoma/clios-screenshot/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ChrisThoma/clios-screenshot/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ChrisThoma/clios-screenshot/commit/ab4aad8
 [0.2.0]: https://github.com/ChrisThoma/clios-screenshot/commit/05c3cd5

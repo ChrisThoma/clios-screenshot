@@ -148,7 +148,8 @@ MODES: (default: mirror)  --auto  --clipboard  --device  --remote
     --delay <SECS>    Sleep before capturing (let the UI settle)
     --count <N>       Capture N times (mirror/device only)
     --interval <SECS> Pause between --count captures (default 1)
-    --udid <UDID>     Target a specific USB device (see: devices)
+    --udid <UDID>     Target a specific USB device (see: devices); with
+                      --auto, pins the chain to the device leg
     --wait <SECS>     --clipboard/--remote: wait for the image to arrive
     --last            Print the newest saved screenshot; capture nothing
 ```
@@ -230,6 +231,17 @@ environment variable, the configured dir, the current directory.
 | --- | --- | --- |
 | `CLIOS_SCREENSHOT_DIR` | Overrides the configured directory | unset |
 | `CLIOS_SCREENSHOT_TRIGGER_SHORTCUT` | Mac shortcut `--remote` runs | `clios trigger` |
+
+### Claude Code skill
+
+[`skills/clios-screenshot/`](skills/clios-screenshot/) ships an agent skill that
+teaches Claude Code to capture and read your iPhone screen ("what's on my
+phone?", "screenshot the app"). It rides the `--auto --json` interface above.
+Install by symlinking it into your personal skills directory:
+
+```console
+$ ln -s "$(pwd)/skills/clios-screenshot" ~/.claude/skills/clios-screenshot
+```
 
 ## Troubleshooting
 
