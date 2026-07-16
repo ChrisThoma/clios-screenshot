@@ -5,7 +5,10 @@
 //! line printed to stdout. Everything else goes to stderr.
 
 mod capture;
+mod clipboard;
+mod device;
 mod ffi;
+mod remote;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -26,6 +29,20 @@ OPTIONS:
         --last            Print the newest existing screenshot instead of
                           capturing a new one. With -o, PATH is read as a
                           directory unless it names an existing file.
+        --clipboard       Save the image on the Mac clipboard instead of
+                          capturing the mirroring window. Combine with an
+                          on-phone screenshot + Copy (Universal Clipboard)
+                          to capture while the phone is unlocked, at native
+                          device resolution.
+        --device          Capture directly from the USB-connected iPhone via
+                          pymobiledevice3 (optional install). Works while the
+                          phone is unlocked and in use; native resolution.
+        --remote          Trigger an on-phone screenshot via a Focus-based
+                          Shortcuts automation and collect it over Universal
+                          Clipboard. Wireless, zero taps; see README for the
+                          one-time setup.
+        --wait <SECS>     With --clipboard/--remote: wait up to SECS for the
+                          image to arrive (default: --remote waits 30)
     -h, --help            Show this help
     -V, --version         Show version
 
@@ -37,15 +54,34 @@ On success the absolute path of the image is the last line on stdout.
 Requires macOS 15+ with iPhone Mirroring set up, and Screen Recording
 permission for the terminal running this command.";
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Mirror,
+    Clipboard,
+    Device,
+    Remote,
+}
+
 struct Args {
     output: Option<PathBuf>,
     last: bool,
+    mode: Mode,
+    wait: u64,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         output: None,
         last: false,
+        mode: Mode::Mirror,
+        wait: 0,
+    };
+    let set_mode = |args: &mut Args, mode: Mode, flag: &str| {
+        if args.mode != Mode::Mirror {
+            return Err(format!("{flag} conflicts with an earlier mode flag"));
+        }
+        args.mode = mode;
+        Ok(())
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -55,6 +91,17 @@ fn parse_args() -> Result<Args, String> {
                 args.output = Some(PathBuf::from(value));
             }
             "--last" => args.last = true,
+            "--clipboard" => set_mode(&mut args, Mode::Clipboard, "--clipboard")?,
+            "--device" => set_mode(&mut args, Mode::Device, "--device")?,
+            "--remote" => set_mode(&mut args, Mode::Remote, "--remote")?,
+            "--wait" => {
+                let value = it
+                    .next()
+                    .ok_or(format!("{arg} requires a number of seconds"))?;
+                args.wait = value
+                    .parse()
+                    .map_err(|_| format!("--wait expects a number of seconds, got: {value}"))?;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -180,13 +227,23 @@ fn run() -> Result<PathBuf, String> {
         return newest_screenshot(&dir);
     }
 
-    let window = window::find_mirroring_window()?;
-    for warning in window::preflight_warnings(&window) {
-        eprintln!("warning: {warning}");
+    if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
+        return Err("--wait only applies to --clipboard and --remote".to_string());
     }
 
     let path = resolve_output(args.output)?;
-    capture::capture_window(window.id, &path)?;
+    match args.mode {
+        Mode::Clipboard => clipboard::capture_clipboard(&path, args.wait)?,
+        Mode::Device => device::capture_device(&path)?,
+        Mode::Remote => remote::capture_remote(&path, args.wait)?,
+        Mode::Mirror => {
+            let window = window::find_mirroring_window()?;
+            for warning in window::preflight_warnings(&window) {
+                eprintln!("warning: {warning}");
+            }
+            capture::capture_window(window.id, &path)?;
+        }
+    }
     Ok(path)
 }
 
