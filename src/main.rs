@@ -70,7 +70,7 @@ The saved image's absolute path is always the last line on stdout:
 
 Full guide: https://github.com/christhoma/clios-screenshot";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Mirror,
     Clipboard,
@@ -88,6 +88,7 @@ struct Args {
     delay: f64,
     count: u32,
     interval: Option<f64>,
+    auto: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -105,6 +106,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
         delay: 0.0,
         count: 1,
         interval: None,
+        auto: false,
     };
     let set_mode = |args: &mut Args, mode: Mode, flag: &str| {
         if args.mode != Mode::Mirror {
@@ -122,6 +124,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--last" => args.last = true,
             "--json" => args.json = true,
+            "--auto" => args.auto = true,
             "--label" => {
                 let value = it.next().ok_or(format!("{arg} requires a name"))?;
                 args.label = Some(sanitize_label(&value)?);
@@ -184,6 +187,17 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
 
 /// Flag combinations that parse cleanly but make no sense together.
 fn validate(args: &Args) -> Result<(), String> {
+    if args.auto {
+        if args.mode != Mode::Mirror {
+            return Err(
+                "--auto conflicts with --clipboard/--device/--remote (it picks the mode itself)"
+                    .to_string(),
+            );
+        }
+        if args.last {
+            return Err("--auto does not apply to --last".to_string());
+        }
+    }
     if args.last {
         if args.label.is_some() {
             return Err("--label does not apply to --last".to_string());
@@ -198,7 +212,8 @@ fn validate(args: &Args) -> Result<(), String> {
             return Err("--count/--interval do not apply to --last".to_string());
         }
     }
-    if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
+    // --wait bounds --auto's remote leg, so it is allowed there too.
+    if args.wait > 0 && !args.auto && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
         return Err("--wait only applies to --clipboard and --remote".to_string());
     }
     if args.count > 1 && matches!(args.mode, Mode::Clipboard | Mode::Remote) {
@@ -413,11 +428,140 @@ fn captures_json(captures: &[CaptureInfo]) -> String {
     json::array(captures.iter().map(CaptureInfo::to_json))
 }
 
+/// One --auto leg's story: probed-and-skipped, tried-and-failed, or won.
+struct Attempt {
+    mode: &'static str,
+    outcome: &'static str, // "ok" | "skipped" | "failed"
+    detail: String,
+}
+
+fn attempts_json(attempts: &[Attempt]) -> String {
+    json::array(attempts.iter().map(|a| {
+        json::Obj::new()
+            .str("mode", a.mode)
+            .str("outcome", a.outcome)
+            .str("detail", &a.detail)
+            .finish()
+    }))
+}
+
+/// A capture mode wired into the --auto chain. The probe is a cheap
+/// readiness test (Err = skip reason); the attempt performs one capture.
+/// Probes and attempts are injected so the fallback logic itself is
+/// testable without hardware.
+struct AutoLeg<'a> {
+    mode: Mode,
+    probe: Box<dyn Fn() -> Result<(), String> + 'a>,
+    attempt: Box<dyn Fn() -> Result<PathBuf, String> + 'a>,
+}
+
+/// Try each leg in order: skip when the probe says not ready, fall through
+/// when an attempt fails, stop at the first success.
+fn run_auto_engine(legs: Vec<AutoLeg>) -> (Vec<Attempt>, Result<(Mode, PathBuf), String>) {
+    let mut attempts = Vec::new();
+    for leg in legs {
+        let name = mode_name(leg.mode);
+        match (leg.probe)() {
+            Err(reason) => {
+                eprintln!("auto: skipping {name} ({reason})");
+                attempts.push(Attempt {
+                    mode: name,
+                    outcome: "skipped",
+                    detail: reason,
+                });
+            }
+            Ok(()) => {
+                eprintln!("auto: trying {name}");
+                match (leg.attempt)() {
+                    Ok(path) => {
+                        attempts.push(Attempt {
+                            mode: name,
+                            outcome: "ok",
+                            detail: String::new(),
+                        });
+                        return (attempts, Ok((leg.mode, path)));
+                    }
+                    Err(e) => {
+                        eprintln!("auto: {name} failed ({e})");
+                        attempts.push(Attempt {
+                            mode: name,
+                            outcome: "failed",
+                            detail: e,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    (
+        attempts,
+        Err("auto: no capture mode is ready or succeeded".to_string()),
+    )
+}
+
+/// The production --auto chain: mirror, then USB device, then (for single
+/// captures only) the remote Focus automation. Clipboard is excluded — it
+/// needs a human on the phone, so it stays an explicit choice.
+fn build_auto_legs(args: &Args) -> Vec<AutoLeg<'_>> {
+    let capture_to = move |mode: Mode, wait: u64, args: &Args| -> Result<PathBuf, String> {
+        let path = resolve_output(args.output.clone(), args.label.as_deref())?;
+        capture_once(mode, &path, wait).map(|()| path)
+    };
+
+    let mut legs = vec![
+        AutoLeg {
+            mode: Mode::Mirror,
+            probe: Box::new(|| {
+                if !window::screen_recording_permission() {
+                    return Err("no Screen Recording permission".to_string());
+                }
+                // Don't auto-launch the app here: waiting out its startup
+                // just to fall back would make --auto sluggish.
+                if window::find_onscreen().is_none() {
+                    return Err("iPhone Mirroring window not on screen".to_string());
+                }
+                Ok(())
+            }),
+            attempt: Box::new(move || capture_to(Mode::Mirror, 0, args)),
+        },
+        AutoLeg {
+            mode: Mode::Device,
+            probe: Box::new(|| {
+                let tool = device::find_pymobiledevice3().map_err(|_| {
+                    "pymobiledevice3 not found".to_string()
+                })?;
+                if !device::usb_device_connected(&tool) {
+                    return Err("no iPhone connected over USB".to_string());
+                }
+                Ok(())
+            }),
+            attempt: Box::new(move || capture_to(Mode::Device, 0, args)),
+        },
+    ];
+    if args.count == 1 {
+        legs.push(AutoLeg {
+            mode: Mode::Remote,
+            probe: Box::new(|| {
+                let name = remote::trigger_shortcut_name();
+                match remote::shortcut_exists(&name) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(format!("trigger shortcut '{name}' not found")),
+                    Err(e) => Err(e),
+                }
+            }),
+            attempt: Box::new(move || capture_to(Mode::Remote, args.wait, args)),
+        });
+    }
+    legs
+}
+
 struct Outcome {
     /// Capture mode that produced the files; None for --last.
     mode: Option<&'static str>,
     label: Option<String>,
     captures: Vec<CaptureInfo>,
+    /// --auto's per-leg story; empty for explicit modes.
+    attempts: Vec<Attempt>,
     duration_ms: u128,
 }
 
@@ -427,6 +571,9 @@ impl Outcome {
         obj.bool("ok", true);
         obj.opt_str("mode", self.mode);
         obj.opt_str("label", self.label.as_deref());
+        if !self.attempts.is_empty() {
+            obj.raw("attempts", &attempts_json(&self.attempts));
+        }
         match self.captures.as_slice() {
             // Single capture keeps the flat shape agents parse most often.
             [only] => {
@@ -498,6 +645,7 @@ fn run(args: Args) -> Result<Outcome, Fail> {
             mode: None,
             label: None,
             captures: vec![CaptureInfo::describe(&path, iso8601_from_epoch(mtime))],
+            attempts: Vec::new(),
             duration_ms: started.elapsed().as_millis(),
         });
     }
@@ -507,16 +655,57 @@ fn run(args: Args) -> Result<Outcome, Fail> {
         std::thread::sleep(std::time::Duration::from_secs_f64(args.delay));
     }
 
-    let name = mode_name(args.mode);
+    // Inspect a saved file, warn if it isn't a PNG, and stream its path in
+    // multi-capture plain mode (the last stdout line stays a saved path).
+    let finish_capture = |path: &Path| -> CaptureInfo {
+        let info = CaptureInfo::describe(path, iso8601_from_epoch(epoch_now()));
+        if info.width.is_none() {
+            eprintln!(
+                "warning: saved file does not look like a PNG: {}",
+                info.path.display()
+            );
+        }
+        if !args.json && args.count > 1 {
+            println!("{}", info.path.display());
+        }
+        info
+    };
+
     let mut captures: Vec<CaptureInfo> = Vec::with_capacity(args.count as usize);
-    for i in 0..args.count {
+    let mut attempts: Vec<Attempt> = Vec::new();
+    let mode = if args.auto {
+        let (auto_attempts, result) = run_auto_engine(build_auto_legs(&args));
+        attempts = auto_attempts;
+        match result {
+            Ok((mode, path)) => {
+                captures.push(finish_capture(&path));
+                mode
+            }
+            Err(message) => {
+                let mut fail = Fail {
+                    code: "capture_failed",
+                    message,
+                    hint: Some("run clios-screenshot setup --check"),
+                    retryable: false,
+                    raw_fields: Vec::new(),
+                };
+                fail.raw_fields.push(("attempts", attempts_json(&attempts)));
+                return Err(fail);
+            }
+        }
+    } else {
+        args.mode
+    };
+
+    let name = mode_name(mode);
+    for i in (captures.len() as u32)..args.count {
         if i > 0 {
             let interval = args.interval.unwrap_or(1.0);
             eprintln!("⧗ waiting {interval}s before capture {} of {}", i + 1, args.count);
             std::thread::sleep(std::time::Duration::from_secs_f64(interval));
         }
         let attempt = resolve_output(args.output.clone(), args.label.as_deref())
-            .and_then(|path| capture_once(args.mode, &path, args.wait).map(|()| path));
+            .and_then(|path| capture_once(mode, &path, args.wait).map(|()| path));
         let path = match attempt {
             Ok(path) => path,
             Err(m) => {
@@ -525,26 +714,19 @@ fn run(args: Args) -> Result<Outcome, Fail> {
                 if !captures.is_empty() {
                     fail.raw_fields.push(("captures", captures_json(&captures)));
                 }
+                if !attempts.is_empty() {
+                    fail.raw_fields.push(("attempts", attempts_json(&attempts)));
+                }
                 return Err(fail);
             }
         };
-        let info = CaptureInfo::describe(&path, iso8601_from_epoch(epoch_now()));
-        if info.width.is_none() {
-            eprintln!(
-                "warning: saved file does not look like a PNG: {}",
-                info.path.display()
-            );
-        }
-        // Stream each path as it lands; the last line stays a saved path.
-        if !args.json && args.count > 1 {
-            println!("{}", info.path.display());
-        }
-        captures.push(info);
+        captures.push(finish_capture(&path));
     }
     Ok(Outcome {
         mode: Some(name),
         label: args.label,
         captures,
+        attempts,
         duration_ms: started.elapsed().as_millis(),
     })
 }
@@ -765,6 +947,120 @@ mod tests {
     fn validate_rejects_count_with_fixed_output_file() {
         assert!(parse(&["--count", "2", "-o", "/tmp/fixed.png"]).is_err());
         assert!(parse(&["--count", "2", "-o", "/tmp/somewhere/"]).is_ok());
+    }
+
+    #[test]
+    fn validate_auto_conflicts() {
+        assert!(parse(&["--auto", "--device"]).is_err());
+        assert!(parse(&["--auto", "--clipboard"]).is_err());
+        assert!(parse(&["--auto", "--remote"]).is_err());
+        assert!(parse(&["--auto", "--last"]).is_err());
+    }
+
+    #[test]
+    fn validate_auto_accepts_the_full_flag_set() {
+        let args = parse(&[
+            "--auto", "-o", "/tmp/x/", "--json", "--label", "y", "--delay", "1", "--count", "2",
+            "--interval", "0.5", "--wait", "30",
+        ])
+        .unwrap();
+        assert!(args.auto && args.json);
+        assert_eq!(args.wait, 30, "--wait bounds the remote leg under --auto");
+    }
+
+    // --- auto engine (probes/attempts injected, no hardware) ---
+
+    fn leg<'a>(
+        mode: Mode,
+        probe: impl Fn() -> Result<(), String> + 'a,
+        attempt: impl Fn() -> Result<PathBuf, String> + 'a,
+    ) -> AutoLeg<'a> {
+        AutoLeg {
+            mode,
+            probe: Box::new(probe),
+            attempt: Box::new(attempt),
+        }
+    }
+
+    fn story(attempts: &[Attempt]) -> Vec<(&'static str, &'static str)> {
+        attempts.iter().map(|a| (a.mode, a.outcome)).collect()
+    }
+
+    #[test]
+    fn auto_engine_stops_at_first_success() {
+        let (attempts, result) = run_auto_engine(vec![
+            leg(Mode::Mirror, || Ok(()), || Ok(PathBuf::from("/tmp/a.png"))),
+            leg(Mode::Device, || panic!("must not probe past a win"), || unreachable!()),
+        ]);
+        let (mode, path) = result.unwrap();
+        assert!(mode == Mode::Mirror && path == PathBuf::from("/tmp/a.png"));
+        assert_eq!(story(&attempts), [("mirror", "ok")]);
+    }
+
+    #[test]
+    fn auto_engine_skips_unready_legs() {
+        let (attempts, result) = run_auto_engine(vec![
+            leg(Mode::Mirror, || Err("no permission".into()), || unreachable!()),
+            leg(Mode::Device, || Ok(()), || Ok(PathBuf::from("/tmp/b.png"))),
+        ]);
+        assert_eq!(result.unwrap().0, Mode::Device);
+        assert_eq!(story(&attempts), [("mirror", "skipped"), ("device", "ok")]);
+        assert_eq!(attempts[0].detail, "no permission");
+    }
+
+    #[test]
+    fn auto_engine_falls_through_failed_attempts() {
+        let (attempts, result) = run_auto_engine(vec![
+            leg(Mode::Mirror, || Ok(()), || Err("window vanished".into())),
+            leg(Mode::Device, || Ok(()), || Ok(PathBuf::from("/tmp/c.png"))),
+        ]);
+        assert_eq!(result.unwrap().0, Mode::Device);
+        assert_eq!(story(&attempts), [("mirror", "failed"), ("device", "ok")]);
+    }
+
+    #[test]
+    fn auto_engine_reports_when_everything_skips() {
+        let (attempts, result) = run_auto_engine(vec![
+            leg(Mode::Mirror, || Err("a".into()), || unreachable!()),
+            leg(Mode::Device, || Err("b".into()), || unreachable!()),
+            leg(Mode::Remote, || Err("c".into()), || unreachable!()),
+        ]);
+        assert!(result.is_err());
+        assert_eq!(
+            story(&attempts),
+            [("mirror", "skipped"), ("device", "skipped"), ("remote", "skipped")]
+        );
+    }
+
+    #[test]
+    fn auto_engine_reports_mixed_skip_and_fail() {
+        let (attempts, result) = run_auto_engine(vec![
+            leg(Mode::Mirror, || Err("no permission".into()), || unreachable!()),
+            leg(Mode::Device, || Ok(()), || Err("tunnel down".into())),
+            leg(Mode::Remote, || Ok(()), || Err("timed out".into())),
+        ]);
+        assert!(result.is_err());
+        assert_eq!(
+            story(&attempts),
+            [("mirror", "skipped"), ("device", "failed"), ("remote", "failed")]
+        );
+        assert_eq!(attempts[2].detail, "timed out");
+    }
+
+    #[test]
+    fn auto_engine_handles_empty_leg_list() {
+        let (attempts, result) = run_auto_engine(Vec::new());
+        assert!(attempts.is_empty() && result.is_err());
+    }
+
+    #[test]
+    fn auto_legs_exclude_remote_for_batch_captures() {
+        let mut args = parse(&["--auto"]).unwrap();
+        assert_eq!(build_auto_legs(&args).len(), 3);
+        args.count = 3;
+        let legs = build_auto_legs(&args);
+        assert_eq!(legs.len(), 2, "remote needs a human-free repeat, excluded from bursts");
+        assert!(legs.iter().all(|l| l.mode != Mode::Remote));
     }
 
     #[test]

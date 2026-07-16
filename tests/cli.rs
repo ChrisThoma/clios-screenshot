@@ -485,3 +485,60 @@ fn setup_json_without_check_is_a_usage_error() {
     let v = must_parse(out.stdout.trim());
     assert_eq!(v.str("code"), "usage");
 }
+
+// --- --auto -----------------------------------------------------------------
+
+#[test]
+fn auto_json_reports_a_consistent_attempts_story() {
+    let sb = Sandbox::new("auto-json");
+    // The device shim guarantees the chain has a working leg no matter what
+    // the host machine's mirror state is.
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--auto", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    let attempts = v.arr("attempts");
+    assert!(!attempts.is_empty());
+    for a in attempts {
+        assert!(
+            matches!(a.str("outcome"), "ok" | "skipped" | "failed"),
+            "unexpected outcome {:?}",
+            a.str("outcome")
+        );
+    }
+    let winner = attempts.last().unwrap();
+    assert_eq!(winner.str("outcome"), "ok", "the last attempt is the winner");
+    assert_eq!(winner.str("mode"), v.str("mode"));
+    assert!(Path::new(v.str("path")).is_file());
+    assert!(out.stderr.contains("auto:"), "auto narrates on stderr: {}", out.stderr);
+}
+
+#[test]
+fn auto_batch_capture_works_without_remote_leg() {
+    let sb = Sandbox::new("auto-count");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--auto", "--count", "2", "--interval", "0.1"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "stdout: {}", out.stdout);
+    for line in &lines {
+        assert!(Path::new(line).is_file());
+    }
+}
+
+#[test]
+fn auto_conflicts_with_explicit_modes() {
+    let sb = Sandbox::new("auto-conflict");
+    let out = run(sb.cmd().args(["--auto", "--device", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+    assert!(v.str("message").contains("--auto conflicts"));
+
+    let last = run(sb.cmd().args(["--auto", "--last"]));
+    assert!(!last.status.success());
+    assert!(last.stderr.contains("--auto does not apply to --last"));
+}
