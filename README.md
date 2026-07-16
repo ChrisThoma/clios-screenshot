@@ -1,5 +1,14 @@
 # clios-screenshot
 
+```
+ ██████╗██╗     ██╗ ██████╗ ███████╗
+██╔════╝██║     ██║██╔═══██╗██╔════╝
+██║     ██║     ██║██║   ██║███████╗
+██║     ██║     ██║██║   ██║╚════██║
+╚██████╗███████╗██║╚██████╔╝███████║
+ ╚═════╝╚══════╝╚═╝ ╚═════╝ ╚══════╝
+```
+
 Screenshot your iPhone from the Mac terminal. Four capture modes cover every
 situation (phone on the desk, phone in your hand, cable or no cable), and the
 saved PNG's absolute path is always the last line on stdout, so it composes:
@@ -11,6 +20,8 @@ $ open "$(clios-screenshot)"
 The core is a zero-dependency Rust binary that drives Apple's own machinery
 (iPhone Mirroring, `screencapture`, Universal Clipboard, Shortcuts) instead of
 reverse-engineered device protocols.
+
+![clios-screenshot capturing an iPhone from the terminal](https://raw.githubusercontent.com/ChrisThoma/clios-screenshot/main/assets/demo.png)
 
 ## Install
 
@@ -116,7 +127,7 @@ $ clios-screenshot --auto
 Probes and tries mirror → USB device → remote, skipping modes that aren't
 ready (no Screen Recording permission, no mirroring window on screen, no
 `pymobiledevice3`, no USB device, no trigger shortcut) and falling through
-ones that fail. Clipboard is never picked automatically — it needs you on
+ones that fail. Clipboard is never picked automatically; it needs you on
 the phone. Each decision is narrated on stderr, and `--json` reports the
 whole story in an `attempts` array. With `--count`, the remote leg is
 excluded (it can't repeat hands-free).
@@ -161,7 +172,7 @@ Every command takes `--json` and prints exactly one JSON object on stdout
 `--count` replaces the flat file fields with `"count"` and a `"captures"`
 array of the same per-file objects; `--auto` adds an `"attempts"` array
 (`{"mode","outcome":"ok|skipped|failed","detail"}`). Width/height are read
-from the PNG header — check them to catch blank or wrong-screen grabs.
+from the PNG header; check them to catch blank or wrong-screen grabs.
 
 Failures (exit 1) are structured too, and still echo `error: ...` on stderr:
 

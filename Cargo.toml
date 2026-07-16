@@ -5,9 +5,15 @@ edition = "2021"
 rust-version = "1.70"
 description = "Screenshot your iPhone from the Mac terminal by capturing Apple's iPhone Mirroring window. No cables, no third-party dependencies."
 license = "MIT"
-repository = "https://github.com/christhoma/clios-screenshot"
+repository = "https://github.com/ChrisThoma/clios-screenshot"
+homepage = "https://individuation.dev/projects/clios-screenshot/"
 readme = "README.md"
 keywords = ["ios", "screenshot", "iphone", "cli", "macos"]
 categories = ["command-line-utilities"]
+exclude = ["assets/"]
+
+[package.metadata.docs.rs]
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 [dependencies]
