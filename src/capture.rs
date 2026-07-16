@@ -59,8 +59,10 @@ fn temp_path_for(path: &Path) -> PathBuf {
         .and_then(|name| name.to_str())
         .unwrap_or("clios-screenshot");
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    // No leading dot: screencapture refuses to write hidden files (and still
+    // exits 0 while doing so).
     let temp_name = format!(
-        ".{stem}.tmp-{}-{}-{sequence}.png",
+        "{stem}.tmp-{}-{}-{sequence}.png",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -84,7 +86,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with(".example.png.tmp-"));
+            .starts_with("example.png.tmp-"));
         assert_eq!(temp.extension().unwrap(), "png");
     }
 }
