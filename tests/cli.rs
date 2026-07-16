@@ -243,3 +243,65 @@ echo "not a png" > "$path"
     assert!(out.status.success(), "stderr: {}", out.stderr);
     assert!(out.stderr.contains("does not look like a PNG"));
 }
+
+// --- --label / --delay ----------------------------------------------------
+
+#[test]
+fn label_lands_in_filename_and_last_finds_it() {
+    let sb = Sandbox::new("label-roundtrip");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--device", "--label", "Login Error!", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("label"), "login-error");
+    let name = Path::new(v.str("path")).file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("clios-screenshot-login-error-"),
+        "label should follow the prefix: {name}"
+    );
+
+    let last = run(sb.cmd().arg("--last"));
+    assert!(last.status.success());
+    assert_eq!(last.stdout.trim(), v.str("path"), "--last must still match labeled files");
+}
+
+#[test]
+fn invalid_label_is_a_usage_error() {
+    let sb = Sandbox::new("label-invalid");
+    let out = run(sb.cmd().args(["--device", "--label", "!!!", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+    assert!(v.str("message").contains("--label"));
+}
+
+#[test]
+fn label_with_last_is_a_usage_error() {
+    let sb = Sandbox::new("label-last");
+    let out = run(sb.cmd().args(["--last", "--label", "x"]));
+    assert!(!out.status.success());
+    assert!(out.stderr.contains("--label does not apply to --last"));
+}
+
+#[test]
+fn delay_waits_before_capturing() {
+    let sb = Sandbox::new("delay");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let start = std::time::Instant::now();
+    let out = run(sb.cmd().args(["--device", "--delay", "0.6"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(600),
+        "capture should wait for --delay"
+    );
+}
+
+#[test]
+fn negative_delay_is_a_usage_error() {
+    let sb = Sandbox::new("delay-negative");
+    let out = run(sb.cmd().args(["--device", "--delay", "-1"]));
+    assert!(!out.status.success());
+    assert!(out.stderr.contains("--delay expects"));
+}

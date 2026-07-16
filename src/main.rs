@@ -84,6 +84,8 @@ struct Args {
     mode: Mode,
     wait: u64,
     json: bool,
+    label: Option<String>,
+    delay: f64,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -97,6 +99,8 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
         mode: Mode::Mirror,
         wait: 0,
         json: false,
+        label: None,
+        delay: 0.0,
     };
     let set_mode = |args: &mut Args, mode: Mode, flag: &str| {
         if args.mode != Mode::Mirror {
@@ -114,6 +118,20 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--last" => args.last = true,
             "--json" => args.json = true,
+            "--label" => {
+                let value = it.next().ok_or(format!("{arg} requires a name"))?;
+                args.label = Some(sanitize_label(&value)?);
+            }
+            "--delay" => {
+                let value = it
+                    .next()
+                    .ok_or(format!("{arg} requires a number of seconds"))?;
+                args.delay = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|d| d.is_finite() && *d >= 0.0)
+                    .ok_or(format!("--delay expects a non-negative number of seconds, got: {value}"))?;
+            }
             "--clipboard" => set_mode(&mut args, Mode::Clipboard, "--clipboard")?,
             "--device" => set_mode(&mut args, Mode::Device, "--device")?,
             "--remote" => set_mode(&mut args, Mode::Remote, "--remote")?,
@@ -137,6 +155,53 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
         }
     }
     Ok(args)
+}
+
+/// Flag combinations that parse cleanly but make no sense together.
+fn validate(args: &Args) -> Result<(), String> {
+    if args.last {
+        if args.label.is_some() {
+            return Err("--label does not apply to --last".to_string());
+        }
+        if args.delay > 0.0 {
+            return Err("--delay does not apply to --last".to_string());
+        }
+        if args.wait > 0 {
+            return Err("--wait does not apply to --last".to_string());
+        }
+    }
+    if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
+        return Err("--wait only applies to --clipboard and --remote".to_string());
+    }
+    Ok(())
+}
+
+/// Reduce a user label to a filename-safe slug: lowercase alphanumeric runs
+/// joined by single dashes, at most 40 chars.
+fn sanitize_label(raw: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(c.to_ascii_lowercase());
+        } else {
+            pending_dash = true;
+        }
+    }
+    out.truncate(40);
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "--label needs at least one ASCII letter or digit, got: {raw}"
+        ));
+    }
+    Ok(out)
 }
 
 fn default_dir() -> PathBuf {
@@ -164,22 +229,25 @@ fn timestamp() -> String {
         })
 }
 
-fn output_filename() -> String {
+fn output_filename(label: Option<&str>) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     let sequence = FILENAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    // The label sits right after the prefix so newest_screenshot()'s
+    // clios-screenshot-*.png filter still matches labeled captures.
+    let label = label.map(|l| format!("{l}-")).unwrap_or_default();
     format!(
-        "clios-screenshot-{}-{}-{nanos:09}-{sequence}.png",
+        "clios-screenshot-{label}{}-{}-{nanos:09}-{sequence}.png",
         timestamp(),
         std::process::id()
     )
 }
 
 /// Resolve where the new screenshot should be written.
-fn resolve_output(output: Option<PathBuf>) -> Result<PathBuf, String> {
-    resolve_output_with_filename(output, output_filename())
+fn resolve_output(output: Option<PathBuf>, label: Option<&str>) -> Result<PathBuf, String> {
+    resolve_output_with_filename(output, output_filename(label))
 }
 
 fn resolve_output_with_filename(
@@ -289,6 +357,7 @@ impl CaptureInfo {
 struct Outcome {
     /// Capture mode that produced the file; None for --last.
     mode: Option<&'static str>,
+    label: Option<String>,
     info: CaptureInfo,
     duration_ms: u128,
 }
@@ -298,6 +367,7 @@ impl Outcome {
         let mut obj = json::Obj::new();
         obj.bool("ok", true);
         obj.opt_str("mode", self.mode);
+        obj.opt_str("label", self.label.as_deref());
         self.info.fill_json(&mut obj);
         obj.u64("duration_ms", self.duration_ms as u64);
         obj.finish()
@@ -353,19 +423,20 @@ fn run(args: Args) -> Result<Outcome, Fail> {
             .unwrap_or_else(epoch_now);
         return Ok(Outcome {
             mode: None,
+            label: None,
             info: CaptureInfo::describe(&path, iso8601_from_epoch(mtime)),
             duration_ms: started.elapsed().as_millis(),
         });
     }
 
-    if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
-        return Err(Fail::usage(
-            "--wait only applies to --clipboard and --remote".to_string(),
-        ));
+    if args.delay > 0.0 {
+        eprintln!("⧗ delaying {}s before capture", args.delay);
+        std::thread::sleep(std::time::Duration::from_secs_f64(args.delay));
     }
 
     let name = mode_name(args.mode);
-    let path = resolve_output(args.output).map_err(|m| Fail::classify(Some(name), m))?;
+    let path = resolve_output(args.output, args.label.as_deref())
+        .map_err(|m| Fail::classify(Some(name), m))?;
     capture_once(args.mode, &path, args.wait).map_err(|m| Fail::classify(Some(name), m))?;
     let info = CaptureInfo::describe(&path, iso8601_from_epoch(epoch_now()));
     if info.width.is_none() {
@@ -376,6 +447,7 @@ fn run(args: Args) -> Result<Outcome, Fail> {
     }
     Ok(Outcome {
         mode: Some(name),
+        label: args.label,
         info,
         duration_ms: started.elapsed().as_millis(),
     })
@@ -437,7 +509,10 @@ fn main() {
     // Even usage errors should come back as JSON when the caller asked for
     // it, so detect the flag before parsing can fail.
     let json_requested = argv.iter().any(|a| a == "--json");
-    let result = parse_args().map_err(Fail::usage).and_then(run);
+    let result = parse_args()
+        .and_then(|args| validate(&args).map(|()| args))
+        .map_err(Fail::usage)
+        .and_then(run);
     match result {
         Ok(outcome) => {
             if json_requested {
@@ -471,13 +546,84 @@ mod tests {
         dir
     }
 
+    fn parse(argv: &[&str]) -> Result<Args, String> {
+        parse_args_from(argv.iter().map(|s| s.to_string()))
+            .and_then(|args| validate(&args).map(|()| args))
+    }
+
     #[test]
     fn generated_filenames_are_unique_within_same_second() {
-        let first = output_filename();
-        let second = output_filename();
+        let first = output_filename(None);
+        let second = output_filename(None);
         assert_ne!(first, second);
         assert!(first.starts_with("clios-screenshot-"));
         assert!(first.ends_with(".png"));
+    }
+
+    #[test]
+    fn labeled_filenames_keep_the_last_glob_invariant() {
+        let name = output_filename(Some("login-error"));
+        assert!(name.starts_with("clios-screenshot-login-error-"));
+        assert!(name.ends_with(".png"));
+    }
+
+    #[test]
+    fn sanitize_label_slugs_messy_input() {
+        assert_eq!(sanitize_label("Login Error!").unwrap(), "login-error");
+        assert_eq!(sanitize_label("__a--b__").unwrap(), "a-b");
+        assert_eq!(sanitize_label("Onboarding Step 3").unwrap(), "onboarding-step-3");
+        assert_eq!(sanitize_label("héllo").unwrap(), "h-llo");
+    }
+
+    #[test]
+    fn sanitize_label_rejects_empty_results() {
+        assert!(sanitize_label("!!!").is_err());
+        assert!(sanitize_label("").is_err());
+        assert_eq!(sanitize_label("émoji 📱").unwrap(), "moji");
+    }
+
+    #[test]
+    fn sanitize_label_caps_length_without_trailing_dash() {
+        let long = "a-".repeat(40); // sanitizes to a-a-a-..., truncation lands on a dash
+        let slug = sanitize_label(&long).unwrap();
+        assert!(slug.len() <= 40);
+        assert!(!slug.ends_with('-'));
+    }
+
+    #[test]
+    fn parse_accepts_label_delay_and_json_together() {
+        let args = parse(&["--device", "--json", "--label", "My Shot", "--delay", "1.5"]).unwrap();
+        assert!(args.json);
+        assert_eq!(args.label.as_deref(), Some("my-shot"));
+        assert_eq!(args.delay, 1.5);
+    }
+
+    #[test]
+    fn parse_rejects_bad_delay_values() {
+        assert!(parse(&["--delay", "-1"]).is_err());
+        assert!(parse(&["--delay", "abc"]).is_err());
+        assert!(parse(&["--delay"]).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_capture_flags_with_last() {
+        assert!(parse(&["--last", "--label", "x"]).is_err());
+        assert!(parse(&["--last", "--delay", "1"]).is_err());
+        assert!(parse(&["--last", "--wait", "5"]).is_err());
+        assert!(parse(&["--last", "--json"]).is_ok());
+    }
+
+    #[test]
+    fn validate_keeps_wait_mode_rule() {
+        assert!(parse(&["--device", "--wait", "5"]).is_err());
+        assert!(parse(&["--wait", "5"]).is_err());
+        assert!(parse(&["--clipboard", "--wait", "5"]).is_ok());
+        assert!(parse(&["--remote", "--wait", "5"]).is_ok());
+    }
+
+    #[test]
+    fn parse_rejects_conflicting_modes() {
+        assert!(parse(&["--clipboard", "--device"]).is_err());
     }
 
     #[test]
