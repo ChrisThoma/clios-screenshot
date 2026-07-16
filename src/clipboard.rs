@@ -47,19 +47,36 @@ pub fn read_clipboard_png() -> Result<Option<Vec<u8>>, String> {
 }
 
 /// Poll until an image different from `baseline` appears on the clipboard.
+/// Progress goes to stderr so a long wait doesn't look like a hang; stdout
+/// stays reserved for the saved-path contract.
 pub fn wait_for_new_image(baseline: &Option<Vec<u8>>, wait: u64) -> Result<Vec<u8>, String> {
-    let deadline = Instant::now() + Duration::from_secs(wait);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(wait);
+    let mut next_tick = start + Duration::from_secs(5);
     loop {
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
+            eprintln!("✗ nothing arrived within {wait}s");
             return Err(format!(
                 "No new clipboard image appeared within {wait}s. On your iPhone: \
                  take a screenshot (side buttons), tap the thumbnail, tap Copy. \
                  Both devices need Handoff enabled for Universal Clipboard."
             ));
         }
+        if now >= next_tick {
+            let left = (deadline - now).as_secs();
+            eprintln!("  … still waiting ({left}s left)");
+            next_tick = now + Duration::from_secs(5);
+        }
         std::thread::sleep(POLL_INTERVAL);
         match read_clipboard_png()? {
-            Some(bytes) if baseline.as_ref() != Some(&bytes) => return Ok(bytes),
+            Some(bytes) if baseline.as_ref() != Some(&bytes) => {
+                eprintln!(
+                    "✓ image arrived after {:.1}s",
+                    start.elapsed().as_secs_f32()
+                );
+                return Ok(bytes);
+            }
             _ => continue,
         }
     }
@@ -78,6 +95,10 @@ pub fn capture_clipboard(path: &Path, wait: u64) -> Result<(), String> {
              --wait 30 to let me wait for it.",
         )?
     } else {
+        eprintln!(
+            "⧗ waiting up to {wait}s for a new clipboard image (on the phone: \
+             screenshot, tap thumbnail, Copy)"
+        );
         wait_for_new_image(&baseline, wait)?
     };
 

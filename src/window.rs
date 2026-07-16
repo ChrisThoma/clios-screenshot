@@ -85,6 +85,7 @@ pub fn find_mirroring_window() -> Result<WindowInfo, String> {
         ));
     }
 
+    eprintln!("⧗ {MIRRORING_APP} is not running; launching it and waiting for the session");
     let launched = Command::new("/usr/bin/open")
         .args(["-g", "-a", MIRRORING_APP])
         .status();

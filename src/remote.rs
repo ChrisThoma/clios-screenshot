@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::Command;
 
 const DEFAULT_TRIGGER_SHORTCUT: &str = "clios trigger";
-const DEFAULT_WAIT_SECS: u64 = 30;
+// Focus state sync to the phone can take a while on a bad day, so the
+// default patience is generous; progress lines keep it from feeling hung.
+const DEFAULT_WAIT_SECS: u64 = 60;
 
 const SETUP_HINT: &str = "\
 One-time setup for --remote (or run `clios-screenshot setup remote` to be guided):
@@ -31,6 +33,12 @@ pub(crate) fn shortcut_exists(name: &str) -> Result<bool, String> {
         .arg("list")
         .output()
         .map_err(|e| format!("Failed to run shortcuts CLI: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "shortcuts list failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
     let list = String::from_utf8_lossy(&output.stdout);
     Ok(list.lines().any(|line| line.trim() == name))
 }
@@ -39,12 +47,15 @@ pub(crate) fn shortcut_exists(name: &str) -> Result<bool, String> {
 pub fn capture_remote(path: &Path, wait: u64) -> Result<(), String> {
     let name = trigger_shortcut_name();
     if !shortcut_exists(&name)? {
+        eprintln!("✗ trigger shortcut '{name}' not found");
         return Err(format!("Mac shortcut '{name}' not found.\n{SETUP_HINT}"));
     }
+    eprintln!("✓ trigger shortcut '{name}' found");
 
     // Baseline the clipboard BEFORE firing the trigger so a fast phone
     // response can't be mistaken for the pre-existing clipboard content.
     let baseline = crate::clipboard::read_clipboard_png()?;
+    eprintln!("✓ clipboard baseline taken");
 
     let status = Command::new("/usr/bin/shortcuts")
         .args(["run", &name])
@@ -52,13 +63,16 @@ pub fn capture_remote(path: &Path, wait: u64) -> Result<(), String> {
         .map_err(|e| format!("Failed to run shortcuts CLI: {e}"))?;
     let stderr = String::from_utf8_lossy(&status.stderr);
     if !stderr.trim().is_empty() {
+        eprintln!("✗ trigger failed to run");
         return Err(format!(
             "Trigger shortcut '{name}' failed: {}",
             stderr.trim()
         ));
     }
+    eprintln!("✓ trigger fired (Clios Focus turned on; the phone automation takes it from here)");
 
     let wait = if wait == 0 { DEFAULT_WAIT_SECS } else { wait };
+    eprintln!("⧗ waiting up to {wait}s for the screenshot via Universal Clipboard");
     let image = crate::clipboard::wait_for_new_image(&baseline, wait).map_err(|e| {
         format!(
             "{e}\nThe trigger fired but no screenshot came back. Check the phone-side \
