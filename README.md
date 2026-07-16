@@ -9,6 +9,10 @@
  ╚═════╝╚══════╝╚═╝ ╚═════╝ ╚══════╝
 ```
 
+[![CI](https://github.com/ChrisThoma/clios-screenshot/actions/workflows/ci.yml/badge.svg)](https://github.com/ChrisThoma/clios-screenshot/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/clios-screenshot)](https://crates.io/crates/clios-screenshot)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 Screenshot your iPhone from the Mac terminal. Four capture modes cover every
 situation (phone on the desk, phone in your hand, cable or no cable), and the
 saved PNG's absolute path is always the last line on stdout, so it composes:
