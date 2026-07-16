@@ -18,14 +18,14 @@ One-time setup for --remote:
   (turn Clios OFF).
   Focus must have 'Share Across Devices' enabled (Settings > Focus).";
 
-fn trigger_shortcut_name() -> String {
+pub(crate) fn trigger_shortcut_name() -> String {
     std::env::var("CLIOS_SCREENSHOT_TRIGGER_SHORTCUT")
         .unwrap_or_else(|_| DEFAULT_TRIGGER_SHORTCUT.to_string())
 }
 
 /// `shortcuts run` exits 0 even for unknown shortcuts, so existence has to be
 /// checked against `shortcuts list`.
-fn shortcut_exists(name: &str) -> Result<bool, String> {
+pub(crate) fn shortcut_exists(name: &str) -> Result<bool, String> {
     let output = Command::new("/usr/bin/shortcuts")
         .arg("list")
         .output()

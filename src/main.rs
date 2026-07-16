@@ -9,6 +9,7 @@ mod clipboard;
 mod device;
 mod ffi;
 mod remote;
+mod setup;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -18,41 +19,42 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static FILENAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const USAGE: &str = "\
-clios-screenshot — screenshot your iPhone via Apple's iPhone Mirroring
+clios-screenshot — screenshot your iPhone from the Mac terminal
 
-USAGE:
-    clios-screenshot [OPTIONS]
+USAGE
+  clios-screenshot [MODE] [OPTIONS]
+  clios-screenshot setup [SECTION] [--check]
 
-OPTIONS:
-    -o, --output <PATH>   Save to this file, or into this directory if PATH
-                          is an existing directory (or ends with '/')
-        --last            Print the newest existing screenshot instead of
-                          capturing a new one. With -o, PATH is read as a
-                          directory unless it names an existing file.
-        --clipboard       Save the image on the Mac clipboard instead of
-                          capturing the mirroring window. Combine with an
-                          on-phone screenshot + Copy (Universal Clipboard)
-                          to capture while the phone is unlocked, at native
-                          device resolution.
-        --device          Capture directly from the USB-connected iPhone via
-                          pymobiledevice3 (optional install). Works while the
-                          phone is unlocked and in use; native resolution.
-        --remote          Trigger an on-phone screenshot via a Focus-based
-                          Shortcuts automation and collect it over Universal
-                          Clipboard. Wireless, zero taps; see README for the
-                          one-time setup.
-        --wait <SECS>     With --clipboard/--remote: wait up to SECS for the
-                          image to arrive (default: --remote waits 30)
-    -h, --help            Show this help
-    -V, --version         Show version
+MODES
+  (default)       Capture the iPhone Mirroring window. Phone locked nearby.
+  --clipboard     Save the image on the Mac clipboard. Pair with an on-phone
+                  screenshot + Copy; arrives via Universal Clipboard.
+  --device        Capture over USB via pymobiledevice3. Works while the
+                  phone is unlocked and in use.
+  --remote        Trigger an on-phone screenshot wirelessly via a Focus
+                  automation. Zero taps, zero residue.
 
-ENVIRONMENT:
-    CLIOS_SCREENSHOT_DIR  Default directory for screenshots (default: cwd)
+OPTIONS
+  -o, --output <PATH>   Save to PATH, or into it if it is a directory
+      --wait <SECS>     --clipboard/--remote: wait for the image to arrive
+      --last            Print the newest saved screenshot; capture nothing
+  -h, --help            Show this help
+  -V, --version         Show version
 
-On success the absolute path of the image is the last line on stdout.
+SETUP
+  setup                 Interactive wizard: checks, fixes, and live-tests
+                        every mode (sections: mirror clipboard device remote)
+  setup --check         Report status only; exit 1 if the default mode is
+                        unusable. Never prompts, never changes anything.
 
-Requires macOS 15+ with iPhone Mirroring set up, and Screen Recording
-permission for the terminal running this command.";
+ENVIRONMENT
+  CLIOS_SCREENSHOT_DIR                Default output directory (default: cwd)
+  CLIOS_SCREENSHOT_TRIGGER_SHORTCUT   Shortcut --remote runs ('clios trigger')
+
+The saved image's absolute path is always the last line on stdout:
+  open \"$(clios-screenshot)\"
+
+Full guide: https://github.com/christhoma/clios-screenshot";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -247,7 +249,35 @@ fn run() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn run_setup(rest: &[String]) -> Result<bool, String> {
+    let mut section = None;
+    let mut check_only = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--check" => check_only = true,
+            other => {
+                section = Some(setup::Section::parse(other).ok_or(format!(
+                    "Unknown setup section: {other} (expected mirror, clipboard, device, or remote)"
+                ))?);
+            }
+        }
+    }
+    setup::run(section, check_only)
+}
+
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("setup") {
+        match run_setup(&argv[1..]) {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(1),
+            Err(message) => {
+                eprintln!("error: {message}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     match run() {
         Ok(path) => println!("{}", absolute(&path).display()),
         Err(message) => {

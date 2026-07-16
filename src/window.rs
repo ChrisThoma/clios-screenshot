@@ -52,10 +52,18 @@ fn list_windows(option: CGWindowListOption) -> Vec<WindowInfo> {
     windows
 }
 
-fn find_onscreen() -> Option<WindowInfo> {
+pub(crate) fn find_onscreen() -> Option<WindowInfo> {
     list_windows(kCGWindowListOptionOnScreenOnly)
         .into_iter()
         .find(|w| w.owner == MIRRORING_APP && w.layer == 0)
+}
+
+/// True when this process can read window titles, which requires the same
+/// Screen Recording permission that `screencapture` needs.
+pub(crate) fn screen_recording_permission() -> bool {
+    list_windows(kCGWindowListOptionOnScreenOnly)
+        .iter()
+        .any(|w| w.name.as_deref().is_some_and(|n| !n.is_empty()))
 }
 
 fn exists_anywhere() -> bool {

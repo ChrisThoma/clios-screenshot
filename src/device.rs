@@ -9,7 +9,7 @@ const INSTALL_HINT: &str =
     "Install it with: brew install pipx && pipx install pymobiledevice3 (then rerun)";
 
 /// Locate pymobiledevice3, checking PATH and pipx's default bin dir.
-fn find_pymobiledevice3() -> Result<PathBuf, String> {
+pub(crate) fn find_pymobiledevice3() -> Result<PathBuf, String> {
     let candidates = std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .unwrap_or_default();
@@ -74,6 +74,20 @@ fn diagnose(stderr: &str) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     )
+}
+
+/// True when pymobiledevice3 sees at least one USB-connected device.
+pub(crate) fn usb_device_connected(tool: &Path) -> bool {
+    Command::new(tool)
+        .args(["usbmux", "list"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            stdout.trim() != "[]" && !stdout.trim().is_empty()
+        })
+        .unwrap_or(false)
 }
 
 /// Capture a native-resolution screenshot from the USB-connected device.

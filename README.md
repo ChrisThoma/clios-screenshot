@@ -1,137 +1,136 @@
 # clios-screenshot
 
-Screenshot your iPhone from the Mac terminal — no cables, no reverse-engineered
-protocols, no dependencies.
-
-Instead of talking to the device over USB, `clios-screenshot` captures Apple's
-own **iPhone Mirroring** window using only macOS system facilities: a
-hand-written CoreGraphics binding to find the window, and the system
-`screencapture` binary to grab it. The crate has **zero dependencies**.
-
-```console
-$ clios-screenshot
-/Users/you/clios-screenshot-20260716-102616.png
-```
-
-The absolute path of the saved PNG is always the last line on stdout, so it
-composes cleanly with scripts and agents:
+Screenshot your iPhone from the Mac terminal. Four capture modes cover every
+situation — phone on the desk, phone in your hand, cable or no cable — and the
+saved PNG's absolute path is always the last line on stdout, so it composes:
 
 ```console
 $ open "$(clios-screenshot)"
 ```
 
+The core is a zero-dependency Rust binary that drives Apple's own machinery
+(iPhone Mirroring, `screencapture`, Universal Clipboard, Shortcuts) instead of
+reverse-engineered device protocols.
+
 ## Install
 
 ```console
 $ cargo install clios-screenshot
+$ clios-screenshot setup
 ```
 
-Or from a checkout: `cargo install --path .`
+`setup` walks every mode interactively: it checks each prerequisite, fixes
+what it can (opens the right Settings pane, generates the trigger shortcut,
+offers to install optional tools), prints exact steps for what Apple keeps
+manual, and finishes each section with a live test capture.
 
-## One-time setup
+`clios-screenshot setup --check` prints a pass/fail report and changes
+nothing — run it first if you just want to see where you stand.
 
-1. **iPhone Mirroring** (macOS 15+): open the app once and pair it with your
-   iPhone (same Apple ID, phone locked and nearby).
-2. **Screen Recording permission**: the first capture will prompt; grant it to
-   your terminal in System Settings → Privacy & Security → Screen & System
-   Audio Recording.
+## The four modes
 
-After that, `clios-screenshot` launches iPhone Mirroring by itself when needed.
+| Mode | Phone state | Taps | Cable | Resolution |
+| --- | --- | --- | --- | --- |
+| *(default)* | locked, nearby | 0 | no | mirror window |
+| `--clipboard` | any | 2–3 | no | native |
+| `--device` | any | 0 | USB | native |
+| `--remote` | any | 0 | no | native |
 
-## Usage
-
-```
-clios-screenshot [OPTIONS]
-
-  -o, --output <PATH>   Save to this file, or into this directory if PATH is
-                        an existing directory (or ends with '/')
-      --last            Print the newest existing screenshot instead of
-                        capturing a new one
-  -h, --help            Show help
-  -V, --version         Show version
-
-Environment:
-  CLIOS_SCREENSHOT_DIR  Default directory for screenshots (default: cwd)
-```
-
-## Phone in your hand? (capture while unlocked)
-
-iPhone Mirroring pauses whenever the phone is unlocked — so the default mode
-can't see the screen you're actively using. Three ways around it, all at
-**native device resolution**:
-
-### `--clipboard` — manual, wireless, no setup
-
-On the phone: screenshot (side buttons) → tap the thumbnail → **Copy**.
-Universal Clipboard brings it to the Mac:
+### Default — mirror capture
 
 ```console
-$ clios-screenshot --clipboard            # image already copied
-$ clios-screenshot --clipboard --wait 30  # start first, then copy on the phone
+$ clios-screenshot
 ```
 
-Needs Handoff enabled on both devices (it usually already is).
+Captures the iPhone Mirroring window, launching the app first if needed.
+Best when the phone is sitting locked on your desk. Mirroring pauses while
+the phone is unlocked and in use — that's what the other three modes are for.
 
-### `--device` — zero taps, USB cable
+### `--clipboard` — you copy, it saves
 
-Captures straight from the phone via
-[pymobiledevice3](https://github.com/doronz88/pymobiledevice3) (optional
-runtime dependency, `pipx install pymobiledevice3`), even mid-interaction:
+```console
+$ clios-screenshot --clipboard --wait 30
+```
+
+Run it, then on the phone: screenshot (side buttons) → tap the thumbnail →
+**Copy**. Universal Clipboard delivers it to the Mac and the command saves it
+the moment it arrives. Without `--wait` it saves whatever image is already on
+the clipboard. Requires Handoff on both devices (on by default).
+
+### `--device` — direct USB capture
 
 ```console
 $ clios-screenshot --device
 ```
 
-Requires Developer Mode on the phone; on iOS 17+ a tunnel daemon must be
-running (`sudo pymobiledevice3 remote tunneld`, leave it open). Error messages
-walk you through whatever's missing.
+Pulls the screenshot straight off the phone via
+[pymobiledevice3](https://github.com/doronz88/pymobiledevice3), even
+mid-interaction. One-time: `pipx install pymobiledevice3`, Developer Mode on
+the phone, and on iOS 17+ a tunnel in a second terminal:
+`sudo pymobiledevice3 remote tunneld` (leave it running). Every error message
+names the missing piece.
 
-### `--remote` — zero taps, wireless
-
-A Focus-based Shortcuts automation: the Mac flips a dedicated Focus, the phone
-notices, screenshots itself, copies the result, turns the Focus back off, and
-Universal Clipboard delivers it. **No trigger messages, no leftover files —
-zero residue on the phone.**
-
-One-time setup:
-1. Create a Focus named **Clios** (Settings → Focus → +). Enable Focus →
-   **Share Across Devices**.
-2. Mac Shortcuts app: shortcut named **clios trigger** with one action:
-   *Set Focus* → turn **Clios** ON.
-3. iPhone Shortcuts app → Automation: **When Clios Focus turns on** → *Run
-   Immediately*, actions: *Take Screenshot* → *Copy to Clipboard* → *Set
-   Focus: Clios OFF*.
+### `--remote` — wireless, zero taps
 
 ```console
-$ clios-screenshot --remote               # waits up to 30s by default
+$ clios-screenshot --remote
 ```
 
-Override the trigger shortcut name with `CLIOS_SCREENSHOT_TRIGGER_SHORTCUT`.
+The Mac flips a dedicated "Clios" Focus; your phone notices, screenshots
+itself, copies the image, and turns the Focus back off; Universal Clipboard
+delivers it. No messages sent, no files created — nothing left behind on the
+phone.
 
-## Limitations
+One-time setup (`clios-screenshot setup remote` automates step 2 and guides
+the rest):
 
-- The default (mirroring) mode captures at the mirrored window's resolution
-  (Retina-scaled), not native pixels, and pauses while the phone is
-  unlocked/in use — use `--clipboard`, `--device`, or `--remote` for that
-  (all native resolution).
-- iPhone only — macOS doesn't mirror iPads (`--device` works for iPads,
-  though).
+1. Create a Focus named **Clios** (Settings → Focus → **+** → Custom) and
+   enable **Share Across Devices**.
+2. On the Mac, add a shortcut named **clios trigger** with the single action
+   *Set Focus: Clios On* — `setup` generates this and opens it; you click
+   *Add Shortcut* and point it at Clios.
+3. On the iPhone, Shortcuts → Automation → **+**: trigger *When Clios turns
+   On* (Run Immediately), actions *Take Screenshot* → *Copy to Clipboard* →
+   *Set Focus: Clios Off*.
+
+## Reference
+
+```
+clios-screenshot [MODE] [OPTIONS]
+clios-screenshot setup [mirror|clipboard|device|remote] [--check]
+
+-o, --output <PATH>   Save to PATH, or into it if it's a directory
+    --wait <SECS>     --clipboard/--remote: wait for the image to arrive
+    --last            Print the newest saved screenshot; capture nothing
+```
+
+| Environment variable | Meaning | Default |
+| --- | --- | --- |
+| `CLIOS_SCREENSHOT_DIR` | Output directory when `-o` is omitted | cwd |
+| `CLIOS_SCREENSHOT_TRIGGER_SHORTCUT` | Mac shortcut `--remote` runs | `clios trigger` |
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `window exists but is not on screen` | The iPhone Mirroring window is minimized or on another Space: `open -a "iPhone Mirroring"` |
-| Capture is empty / "produced no image" | Grant Screen Recording permission to your terminal, then rerun |
-| Capture shows "Connecting to iPhone…" | The session was still starting — run it again |
-| Capture shows a setup wizard | Finish iPhone Mirroring's first-run pairing once |
+| Capture is empty / "produced no image" | Grant Screen Recording to your terminal: System Settings → Privacy & Security → Screen & System Audio Recording |
+| Mirror capture shows a paused/"Connecting" screen | Phone was in use or session was starting — use `--device`/`--remote`/`--clipboard`, or rerun |
+| `window exists but is not on screen` | Un-minimize it: `open -a "iPhone Mirroring"` |
+| `--device` mentions a tunnel | `sudo pymobiledevice3 remote tunneld` in another terminal, leave it running |
+| `--remote` times out | Phone automation missing or Focus not shared across devices — `clios-screenshot setup remote` |
+| Anything else | `clios-screenshot setup --check` |
 
-## Why this approach?
+## Notes
 
-Driving the iOS device protocols directly (usbmuxd → lockdown → RemoteXPC →
-DVT) means either months of reverse-engineering or depending on someone else's
-implementation of it. Letting Apple's iPhone Mirroring do the heavy lifting
-keeps this tool tiny, wireless, and dependency-free.
+- macOS 15+ (iPhone Mirroring). Default mode is iPhone-only; `--device` also
+  works with iPads.
+- Mirror captures are at the mirroring window's Retina resolution; the other
+  three modes give native device pixels.
+- Why not talk to the phone directly? The iOS 17+ USB stack (RemoteXPC/DVT)
+  is either months of reverse-engineering or a heavyweight dependency —
+  letting Apple's own apps do the transport keeps the binary tiny and
+  dependency-free, with pymobiledevice3 as an optional add-on for the USB
+  path.
 
 ## License
 
