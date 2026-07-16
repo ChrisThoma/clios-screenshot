@@ -10,6 +10,9 @@ mod window;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static FILENAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const USAGE: &str = "\
 clios-screenshot — screenshot your iPhone via Apple's iPhone Mirroring
@@ -21,7 +24,8 @@ OPTIONS:
     -o, --output <PATH>   Save to this file, or into this directory if PATH
                           is an existing directory (or ends with '/')
         --last            Print the newest existing screenshot instead of
-                          capturing a new one
+                          capturing a new one. With -o, PATH is read as a
+                          directory unless it names an existing file.
     -h, --help            Show this help
     -V, --version         Show version
 
@@ -89,9 +93,28 @@ fn timestamp() -> String {
         })
 }
 
+fn output_filename() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let sequence = FILENAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "clios-screenshot-{}-{}-{nanos:09}-{sequence}.png",
+        timestamp(),
+        std::process::id()
+    )
+}
+
 /// Resolve where the new screenshot should be written.
 fn resolve_output(output: Option<PathBuf>) -> Result<PathBuf, String> {
-    let filename = format!("clios-screenshot-{}.png", timestamp());
+    resolve_output_with_filename(output, output_filename())
+}
+
+fn resolve_output_with_filename(
+    output: Option<PathBuf>,
+    filename: String,
+) -> Result<PathBuf, String> {
     let path = match output {
         None => default_dir().join(filename),
         Some(p) => {
@@ -110,6 +133,18 @@ fn resolve_output(output: Option<PathBuf>) -> Result<PathBuf, String> {
         }
     }
     Ok(path)
+}
+
+fn resolve_last_dir(output: Option<PathBuf>) -> PathBuf {
+    match output {
+        None => default_dir(),
+        Some(path) if path.is_file() => path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(".")),
+        Some(path) => path,
+    }
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -141,7 +176,7 @@ fn run() -> Result<PathBuf, String> {
     let args = parse_args()?;
 
     if args.last {
-        let dir = args.output.unwrap_or_else(default_dir);
+        let dir = resolve_last_dir(args.output);
         return newest_screenshot(&dir);
     }
 
@@ -162,5 +197,54 @@ fn main() {
             eprintln!("error: {message}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "clios-screenshot-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn generated_filenames_are_unique_within_same_second() {
+        let first = output_filename();
+        let second = output_filename();
+        assert_ne!(first, second);
+        assert!(first.starts_with("clios-screenshot-"));
+        assert!(first.ends_with(".png"));
+    }
+
+    #[test]
+    fn resolve_output_treats_existing_directory_as_directory() {
+        let dir = test_dir("output-dir");
+        let path =
+            resolve_output_with_filename(Some(dir.clone()), "fixed-name.png".to_string()).unwrap();
+        assert_eq!(path, dir.join("fixed-name.png"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resolve_last_dir_uses_parent_for_existing_file() {
+        let dir = test_dir("last-file");
+        let file = dir.join("clios-screenshot-existing.png");
+        fs::write(&file, b"png").unwrap();
+
+        assert_eq!(resolve_last_dir(Some(file)), dir);
+    }
+
+    #[test]
+    fn resolve_last_dir_keeps_directory_path() {
+        let dir = test_dir("last-dir");
+        assert_eq!(resolve_last_dir(Some(dir.clone())), dir);
     }
 }
