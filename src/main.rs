@@ -24,6 +24,10 @@ use errors::Fail;
 
 static FILENAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// Upper bound for --delay/--interval/--wait. Unbounded values overflow
+/// Duration/Instant arithmetic and panic past the --json error contract.
+const MAX_SECS: f64 = 86_400.0;
+
 const USAGE: &str = "\
 clios-screenshot: screenshot your iPhone from the Mac terminal
 
@@ -51,7 +55,8 @@ OPTIONS
       --delay <SECS>    Sleep before capturing (let the UI settle)
       --count <N>       Capture N times (mirror/device only)
       --interval <SECS> Pause between --count captures (default 1)
-      --udid <UDID>     Target a specific USB device (see: devices)
+      --udid <UDID>     Target a specific USB device (see: devices); with
+                        --auto, pins the chain to the device leg
       --wait <SECS>     --clipboard/--remote: wait for the image to arrive
       --last            Print the newest saved screenshot; capture nothing
   -h, --help            Show this help
@@ -157,8 +162,8 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
                 args.delay = value
                     .parse::<f64>()
                     .ok()
-                    .filter(|d| d.is_finite() && *d >= 0.0)
-                    .ok_or(format!("--delay expects a non-negative number of seconds, got: {value}"))?;
+                    .filter(|d| d.is_finite() && *d >= 0.0 && *d <= MAX_SECS)
+                    .ok_or(format!("--delay expects a number of seconds between 0 and {MAX_SECS}, got: {value}"))?;
             }
             "--count" => {
                 let value = it
@@ -177,8 +182,8 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let interval = value
                     .parse::<f64>()
                     .ok()
-                    .filter(|d| d.is_finite() && *d > 0.0)
-                    .ok_or(format!("--interval expects a positive number of seconds, got: {value}"))?;
+                    .filter(|d| d.is_finite() && *d > 0.0 && *d <= MAX_SECS)
+                    .ok_or(format!("--interval expects a number of seconds between 0 and {MAX_SECS}, got: {value}"))?;
                 args.interval = Some(interval);
             }
             "--clipboard" => set_mode(&mut args, Mode::Clipboard, "--clipboard")?,
@@ -190,7 +195,11 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .ok_or(format!("{arg} requires a number of seconds"))?;
                 args.wait = value
                     .parse()
-                    .map_err(|_| format!("--wait expects a number of seconds, got: {value}"))?;
+                    .ok()
+                    .filter(|w| *w as f64 <= MAX_SECS)
+                    .ok_or(format!(
+                        "--wait expects a number of seconds up to {MAX_SECS}, got: {value}"
+                    ))?;
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -255,8 +264,7 @@ fn validate(args: &Args) -> Result<(), String> {
             let treat_as_dir = p.is_dir() || p.to_string_lossy().ends_with('/');
             if !treat_as_dir {
                 return Err(
-                    "--count needs -o to be a directory (or omitted), not a fixed file"
-                        .to_string(),
+                    "--count needs -o to be a directory (or omitted), not a fixed file".to_string(),
                 );
             }
         }
@@ -392,7 +400,11 @@ fn newest_screenshot(dir: &Path) -> Result<PathBuf, String> {
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            name.starts_with("clios-screenshot-") && name.ends_with(".png")
+            name.starts_with("clios-screenshot-")
+                && name.ends_with(".png")
+                // A directory (or other non-file) named like a screenshot
+                // must not win; path() follows symlinks, DirEntry doesn't.
+                && e.path().is_file()
         })
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
         .map(|e| e.path())
@@ -525,17 +537,25 @@ fn run_auto_engine(legs: Vec<AutoLeg>) -> (Vec<Attempt>, Result<(Mode, PathBuf),
 
 /// The production --auto chain: mirror, then USB device, then (for single
 /// captures only) the remote Focus automation. Clipboard is excluded — it
-/// needs a human on the phone, so it stays an explicit choice.
+/// needs a human on the phone, so it stays an explicit choice. With --udid
+/// only the device leg can honor the target, so the others report a skip.
 fn build_auto_legs(args: &Args) -> Vec<AutoLeg<'_>> {
     let capture_to = move |mode: Mode, wait: u64, args: &Args| -> Result<PathBuf, String> {
         let path = resolve_output(args.output.clone(), args.label.as_deref())?;
         capture_once(mode, &path, wait, args.udid.as_deref()).map(|()| path)
     };
+    let udid = args.udid.as_deref();
+    fn udid_skip(mode: &str) -> String {
+        format!("--udid pins capture to a USB device; {mode} cannot target one")
+    }
 
     let mut legs = vec![
         AutoLeg {
             mode: Mode::Mirror,
-            probe: Box::new(|| {
+            probe: Box::new(move || {
+                if udid.is_some() {
+                    return Err(udid_skip("mirror"));
+                }
                 if !window::screen_recording_permission() {
                     return Err("no Screen Recording permission".to_string());
                 }
@@ -550,12 +570,20 @@ fn build_auto_legs(args: &Args) -> Vec<AutoLeg<'_>> {
         },
         AutoLeg {
             mode: Mode::Device,
-            probe: Box::new(|| {
-                let tool = device::find_pymobiledevice3().map_err(|_| {
-                    "pymobiledevice3 not found".to_string()
-                })?;
-                if !device::usb_device_connected(&tool) {
-                    return Err("no iPhone connected over USB".to_string());
+            probe: Box::new(move || {
+                let tool = device::find_pymobiledevice3()
+                    .map_err(|_| "pymobiledevice3 not found".to_string())?;
+                match udid {
+                    Some(udid) => {
+                        if !device::udid_connected(&tool, udid) {
+                            return Err(format!("device {udid} not connected over USB"));
+                        }
+                    }
+                    None => {
+                        if !device::usb_device_connected(&tool) {
+                            return Err("no iPhone connected over USB".to_string());
+                        }
+                    }
                 }
                 Ok(())
             }),
@@ -565,7 +593,10 @@ fn build_auto_legs(args: &Args) -> Vec<AutoLeg<'_>> {
     if args.count == 1 {
         legs.push(AutoLeg {
             mode: Mode::Remote,
-            probe: Box::new(|| {
+            probe: Box::new(move || {
+                if udid.is_some() {
+                    return Err(udid_skip("remote"));
+                }
                 let name = remote::trigger_shortcut_name();
                 match remote::shortcut_exists(&name) {
                     Ok(true) => Ok(()),
@@ -725,11 +756,16 @@ fn run(args: Args) -> Result<Outcome, Fail> {
     for i in (captures.len() as u32)..args.count {
         if i > 0 {
             let interval = args.interval.unwrap_or(1.0);
-            eprintln!("⧗ waiting {interval}s before capture {} of {}", i + 1, args.count);
+            eprintln!(
+                "⧗ waiting {interval}s before capture {} of {}",
+                i + 1,
+                args.count
+            );
             std::thread::sleep(std::time::Duration::from_secs_f64(interval));
         }
-        let attempt = resolve_output(args.output.clone(), args.label.as_deref())
-            .and_then(|path| capture_once(mode, &path, args.wait, args.udid.as_deref()).map(|()| path));
+        let attempt = resolve_output(args.output.clone(), args.label.as_deref()).and_then(|path| {
+            capture_once(mode, &path, args.wait, args.udid.as_deref()).map(|()| path)
+        });
         let path = match attempt {
             Ok(path) => path,
             Err(m) => {
@@ -764,6 +800,11 @@ fn run_setup(rest: &[String]) -> Result<bool, String> {
             "--check" => check_only = true,
             "--json" => json_output = true,
             other => {
+                if section.is_some() {
+                    return Err(format!(
+                        "setup takes at most one section, got a second: {other}"
+                    ));
+                }
                 section = Some(setup::Section::parse(other).ok_or(format!(
                     "Unknown setup section: {other} (expected mirror, clipboard, device, or remote)"
                 ))?);
@@ -801,9 +842,8 @@ fn run_devices(rest: &[String], json_output: bool) -> Result<(), Fail> {
         ));
     }
     for obj in objects {
-        let field = |key: &str| {
-            device::extract_string_field(obj, key).unwrap_or_else(|| "?".to_string())
-        };
+        let field =
+            |key: &str| device::extract_string_field(obj, key).unwrap_or_else(|| "?".to_string());
         println!(
             "{}\t{} ({}, iOS {}) {}",
             field("Identifier"),
@@ -816,15 +856,34 @@ fn run_devices(rest: &[String], json_output: bool) -> Result<(), Fail> {
     Ok(())
 }
 
-fn run_config(rest: &[String]) -> Result<(), String> {
-    match rest {
+fn run_config(rest: &[String], json_output: bool) -> Result<(), String> {
+    let rest: Vec<&str> = rest
+        .iter()
+        .map(String::as_str)
+        .filter(|a| *a != "--json")
+        .collect();
+    match rest.as_slice() {
         [] => {
-            config::show();
+            if json_output {
+                println!("{}", config::show_json());
+            } else {
+                config::show();
+            }
             Ok(())
         }
-        [key, value] if key == "dir" => {
+        ["dir", value] => {
             let path = config::set_default_dir(value)?;
-            println!("default screenshot directory set to {}", path.display());
+            if json_output {
+                println!(
+                    "{}",
+                    json::Obj::new()
+                        .bool("ok", true)
+                        .str("dir", &path.to_string_lossy())
+                        .finish()
+                );
+            } else {
+                println!("default screenshot directory set to {}", path.display());
+            }
             Ok(())
         }
         _ => Err("usage: clios-screenshot config [dir <path>]".to_string()),
@@ -833,11 +892,17 @@ fn run_config(rest: &[String]) -> Result<(), String> {
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Even usage errors should come back as JSON when the caller asked for
+    // it, so detect the flag before parsing can fail.
+    let json_requested = argv.iter().any(|a| a == "--json");
     if argv.first().map(String::as_str) == Some("config") {
-        match run_config(&argv[1..]) {
+        match run_config(&argv[1..], json_requested) {
             Ok(()) => return,
             Err(message) => {
                 eprintln!("error: {message}");
+                if json_requested {
+                    println!("{}", Fail::usage(message).to_json());
+                }
                 std::process::exit(1);
             }
         }
@@ -848,7 +913,7 @@ fn main() {
             Ok(false) => std::process::exit(1),
             Err(message) => {
                 eprintln!("error: {message}");
-                if argv.iter().any(|a| a == "--json") {
+                if json_requested {
                     println!("{}", Fail::usage(message).to_json());
                 }
                 std::process::exit(1);
@@ -856,9 +921,6 @@ fn main() {
         }
     }
 
-    // Even usage errors should come back as JSON when the caller asked for
-    // it, so detect the flag before parsing can fail.
-    let json_requested = argv.iter().any(|a| a == "--json");
     if argv.first().map(String::as_str) == Some("devices") {
         match run_devices(&argv[1..], json_requested) {
             Ok(()) => return,
@@ -934,7 +996,10 @@ mod tests {
     fn sanitize_label_slugs_messy_input() {
         assert_eq!(sanitize_label("Login Error!").unwrap(), "login-error");
         assert_eq!(sanitize_label("__a--b__").unwrap(), "a-b");
-        assert_eq!(sanitize_label("Onboarding Step 3").unwrap(), "onboarding-step-3");
+        assert_eq!(
+            sanitize_label("Onboarding Step 3").unwrap(),
+            "onboarding-step-3"
+        );
         assert_eq!(sanitize_label("héllo").unwrap(), "h-llo");
     }
 
@@ -966,6 +1031,20 @@ mod tests {
         assert!(parse(&["--delay", "-1"]).is_err());
         assert!(parse(&["--delay", "abc"]).is_err());
         assert!(parse(&["--delay"]).is_err());
+    }
+
+    #[test]
+    fn parse_bounds_time_values_instead_of_panicking() {
+        // 1e100 seconds would overflow Duration::from_secs_f64 and panic.
+        assert!(parse(&["--delay", "1e100"]).is_err());
+        assert!(parse(&["--delay", "86401"]).is_err());
+        assert!(parse(&["--delay", "86400"]).is_ok());
+        assert!(parse(&["--count", "2", "--interval", "1e100"]).is_err());
+        assert!(parse(&["--count", "2", "--interval", "86400"]).is_ok());
+        // u64::MAX seconds would overflow Instant + Duration deadline math.
+        assert!(parse(&["--clipboard", "--wait", "18446744073709551615"]).is_err());
+        assert!(parse(&["--clipboard", "--wait", "86401"]).is_err());
+        assert!(parse(&["--clipboard", "--wait", "86400"]).is_ok());
     }
 
     #[test]
@@ -1032,7 +1111,10 @@ mod tests {
         assert!(parse(&["--remote", "--udid", "ABC"]).is_err());
         assert!(parse(&["--udid"]).is_err());
         assert_eq!(
-            parse(&["--device", "--udid", "ABC"]).unwrap().udid.as_deref(),
+            parse(&["--device", "--udid", "ABC"])
+                .unwrap()
+                .udid
+                .as_deref(),
             Some("ABC")
         );
         assert!(parse(&["--auto", "--udid", "ABC"]).is_ok());
@@ -1049,8 +1131,20 @@ mod tests {
     #[test]
     fn validate_auto_accepts_the_full_flag_set() {
         let args = parse(&[
-            "--auto", "-o", "/tmp/x/", "--json", "--label", "y", "--delay", "1", "--count", "2",
-            "--interval", "0.5", "--wait", "30",
+            "--auto",
+            "-o",
+            "/tmp/x/",
+            "--json",
+            "--label",
+            "y",
+            "--delay",
+            "1",
+            "--count",
+            "2",
+            "--interval",
+            "0.5",
+            "--wait",
+            "30",
         ])
         .unwrap();
         assert!(args.auto && args.json);
@@ -1079,17 +1173,25 @@ mod tests {
     fn auto_engine_stops_at_first_success() {
         let (attempts, result) = run_auto_engine(vec![
             leg(Mode::Mirror, || Ok(()), || Ok(PathBuf::from("/tmp/a.png"))),
-            leg(Mode::Device, || panic!("must not probe past a win"), || unreachable!()),
+            leg(
+                Mode::Device,
+                || panic!("must not probe past a win"),
+                || unreachable!(),
+            ),
         ]);
         let (mode, path) = result.unwrap();
-        assert!(mode == Mode::Mirror && path == PathBuf::from("/tmp/a.png"));
+        assert!(mode == Mode::Mirror && path == Path::new("/tmp/a.png"));
         assert_eq!(story(&attempts), [("mirror", "ok")]);
     }
 
     #[test]
     fn auto_engine_skips_unready_legs() {
         let (attempts, result) = run_auto_engine(vec![
-            leg(Mode::Mirror, || Err("no permission".into()), || unreachable!()),
+            leg(
+                Mode::Mirror,
+                || Err("no permission".into()),
+                || unreachable!(),
+            ),
             leg(Mode::Device, || Ok(()), || Ok(PathBuf::from("/tmp/b.png"))),
         ]);
         assert_eq!(result.unwrap().0, Mode::Device);
@@ -1117,21 +1219,33 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(
             story(&attempts),
-            [("mirror", "skipped"), ("device", "skipped"), ("remote", "skipped")]
+            [
+                ("mirror", "skipped"),
+                ("device", "skipped"),
+                ("remote", "skipped")
+            ]
         );
     }
 
     #[test]
     fn auto_engine_reports_mixed_skip_and_fail() {
         let (attempts, result) = run_auto_engine(vec![
-            leg(Mode::Mirror, || Err("no permission".into()), || unreachable!()),
+            leg(
+                Mode::Mirror,
+                || Err("no permission".into()),
+                || unreachable!(),
+            ),
             leg(Mode::Device, || Ok(()), || Err("tunnel down".into())),
             leg(Mode::Remote, || Ok(()), || Err("timed out".into())),
         ]);
         assert!(result.is_err());
         assert_eq!(
             story(&attempts),
-            [("mirror", "skipped"), ("device", "failed"), ("remote", "failed")]
+            [
+                ("mirror", "skipped"),
+                ("device", "failed"),
+                ("remote", "failed")
+            ]
         );
         assert_eq!(attempts[2].detail, "timed out");
     }
@@ -1148,8 +1262,46 @@ mod tests {
         assert_eq!(build_auto_legs(&args).len(), 3);
         args.count = 3;
         let legs = build_auto_legs(&args);
-        assert_eq!(legs.len(), 2, "remote needs a human-free repeat, excluded from bursts");
+        assert_eq!(
+            legs.len(),
+            2,
+            "remote needs a human-free repeat, excluded from bursts"
+        );
         assert!(legs.iter().all(|l| l.mode != Mode::Remote));
+    }
+
+    #[test]
+    fn auto_legs_with_udid_skip_mirror_and_remote() {
+        let args = parse(&["--auto", "--udid", "ABC"]).unwrap();
+        let legs = build_auto_legs(&args);
+        assert_eq!(
+            legs.len(),
+            3,
+            "legs stay visible so attempts tell the story"
+        );
+        let mirror_reason = (legs[0].probe)().unwrap_err();
+        assert!(mirror_reason.contains("--udid"), "got: {mirror_reason}");
+        let remote_reason = (legs[2].probe)().unwrap_err();
+        assert!(remote_reason.contains("--udid"), "got: {remote_reason}");
+    }
+
+    #[test]
+    fn newest_screenshot_ignores_non_file_decoys() {
+        let dir = test_dir("last-decoy");
+        let real = dir.join("clios-screenshot-real.png");
+        fs::write(&real, b"png").unwrap();
+        // Created after the real file, so it would win on mtime alone.
+        fs::create_dir(dir.join("clios-screenshot-decoy.png")).unwrap();
+        assert_eq!(newest_screenshot(&dir).unwrap(), real);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn newest_screenshot_errors_when_only_decoys_match() {
+        let dir = test_dir("last-decoy-only");
+        fs::create_dir(dir.join("clios-screenshot-x.png")).unwrap();
+        assert!(newest_screenshot(&dir).is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

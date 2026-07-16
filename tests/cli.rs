@@ -26,7 +26,10 @@ fn plain_device_capture_prints_exactly_one_absolute_path() {
     assert!(path.is_file(), "reported path should exist: {}", lines[0]);
     let name = path.file_name().unwrap().to_string_lossy();
     assert!(name.starts_with("clios-screenshot-") && name.ends_with(".png"));
-    assert!(path.starts_with(&sb.shots), "should land in CLIOS_SCREENSHOT_DIR");
+    assert!(
+        path.starts_with(&sb.shots),
+        "should land in CLIOS_SCREENSHOT_DIR"
+    );
 }
 
 #[test]
@@ -68,7 +71,10 @@ fn last_prints_newest_screenshot() {
 
     let out = run(sb.cmd().arg("--last"));
     assert!(out.status.success(), "stderr: {}", out.stderr);
-    assert_eq!(out.stdout.trim(), new.canonicalize().unwrap().to_string_lossy());
+    assert_eq!(
+        out.stdout.trim(),
+        new.canonicalize().unwrap().to_string_lossy()
+    );
 }
 
 #[test]
@@ -81,6 +87,21 @@ fn last_ignores_non_matching_files() {
     let out = run(sb.cmd().arg("--last"));
     assert!(out.status.success());
     assert!(out.stdout.trim().ends_with("clios-screenshot-only.png"));
+}
+
+#[test]
+fn last_ignores_directory_decoys() {
+    let sb = Sandbox::new("last-dir-decoy");
+    let real = sb.shots.join("clios-screenshot-real.png");
+    write_fake_png(&real, 10, 10);
+    set_mtime_past(&real, "202001010000");
+    // Newer than the real file, but a directory must never be "the newest
+    // screenshot".
+    std::fs::create_dir(sb.shots.join("clios-screenshot-decoy.png")).unwrap();
+
+    let out = run(sb.cmd().arg("--last"));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    assert!(out.stdout.trim().ends_with("clios-screenshot-real.png"));
 }
 
 #[test]
@@ -136,9 +157,47 @@ fn config_dir_persists_and_is_used_for_captures() {
     let out = run(sb.cmd().env_remove("CLIOS_SCREENSHOT_DIR").arg("--device"));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     assert!(
-        out.stdout.trim().starts_with(&*configured.canonicalize().unwrap().to_string_lossy()),
+        out.stdout
+            .trim()
+            .starts_with(&*configured.canonicalize().unwrap().to_string_lossy()),
         "capture should honor configured dir: {}",
         out.stdout
+    );
+}
+
+#[test]
+fn config_json_reports_destination_layers() {
+    let sb = Sandbox::new("config-json");
+    let out = run(sb.cmd().args(["config", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    let shots = sb.shots.to_string_lossy();
+    assert_eq!(v.str("env_dir"), shots);
+    assert_eq!(v.str("effective_dir"), shots, "env var wins");
+    assert!(v.get("configured_dir").is_none(), "nothing configured yet");
+}
+
+#[test]
+fn config_dir_json_success_and_usage_error() {
+    let sb = Sandbox::new("config-json-dir");
+    let dir = sb.root.join("cfg-shots");
+    let set = run(sb
+        .cmd()
+        .args(["config", "dir", dir.to_str().unwrap(), "--json"]));
+    assert!(set.status.success(), "stderr: {}", set.stderr);
+    let v = must_parse(set.stdout.trim());
+    assert!(v.bool("ok"));
+    assert_eq!(v.str("dir"), dir.canonicalize().unwrap().to_string_lossy());
+
+    let bad = run(sb.cmd().args(["config", "bogus", "--json"]));
+    assert!(!bad.status.success());
+    let v = must_parse(bad.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+    assert!(v.str("message").contains("config [dir <path>]"));
+    assert!(
+        bad.stderr.contains("error:"),
+        "error still mirrored to stderr"
     );
 }
 
@@ -180,7 +239,10 @@ fn json_capture_failure_reports_stable_code() {
     assert!(!v.bool("retryable"));
     assert!(v.str("message").contains("tunnel"));
     assert!(v.str("hint").contains("tunneld"));
-    assert!(out.stderr.contains("error:"), "error still mirrored to stderr");
+    assert!(
+        out.stderr.contains("error:"),
+        "error still mirrored to stderr"
+    );
 }
 
 #[test]
@@ -251,11 +313,17 @@ fn label_lands_in_filename_and_last_finds_it() {
     let sb = Sandbox::new("label-roundtrip");
     sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
 
-    let out = run(sb.cmd().args(["--device", "--label", "Login Error!", "--json"]));
+    let out = run(sb
+        .cmd()
+        .args(["--device", "--label", "Login Error!", "--json"]));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     let v = must_parse(out.stdout.trim());
     assert_eq!(v.str("label"), "login-error");
-    let name = Path::new(v.str("path")).file_name().unwrap().to_string_lossy().into_owned();
+    let name = Path::new(v.str("path"))
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert!(
         name.starts_with("clios-screenshot-login-error-"),
         "label should follow the prefix: {name}"
@@ -263,7 +331,11 @@ fn label_lands_in_filename_and_last_finds_it() {
 
     let last = run(sb.cmd().arg("--last"));
     assert!(last.status.success());
-    assert_eq!(last.stdout.trim(), v.str("path"), "--last must still match labeled files");
+    assert_eq!(
+        last.stdout.trim(),
+        v.str("path"),
+        "--last must still match labeled files"
+    );
 }
 
 #[test]
@@ -306,6 +378,27 @@ fn negative_delay_is_a_usage_error() {
     assert!(out.stderr.contains("--delay expects"));
 }
 
+#[test]
+fn oversized_time_values_are_usage_errors_not_panics() {
+    let sb = Sandbox::new("time-bounds");
+    let delay = run(sb.cmd().args(["--device", "--delay", "1e100", "--json"]));
+    assert!(!delay.status.success());
+    let v = must_parse(delay.stdout.trim());
+    assert_eq!(v.str("code"), "usage", "a panic would leave stdout empty");
+
+    let wait = run(sb
+        .cmd()
+        .args(["--clipboard", "--wait", "18446744073709551615", "--json"]));
+    assert!(!wait.status.success());
+    assert_eq!(must_parse(wait.stdout.trim()).str("code"), "usage");
+
+    let interval = run(sb
+        .cmd()
+        .args(["--device", "--count", "2", "--interval", "1e100"]));
+    assert!(!interval.status.success());
+    assert!(interval.stderr.contains("--interval expects"));
+}
+
 // --- --count / --interval ---------------------------------------------------
 
 #[test]
@@ -314,7 +407,9 @@ fn count_streams_one_path_per_line() {
     sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
 
     let start = std::time::Instant::now();
-    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.2"]));
+    let out = run(sb
+        .cmd()
+        .args(["--device", "--count", "3", "--interval", "0.2"]));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     assert!(
         start.elapsed() >= std::time::Duration::from_millis(400),
@@ -325,7 +420,10 @@ fn count_streams_one_path_per_line() {
     let unique: std::collections::HashSet<&str> = lines.iter().copied().collect();
     assert_eq!(unique.len(), 3, "paths must be distinct");
     for line in &lines {
-        assert!(Path::new(line).is_file(), "each line is a saved file: {line}");
+        assert!(
+            Path::new(line).is_file(),
+            "each line is a saved file: {line}"
+        );
     }
 }
 
@@ -334,7 +432,9 @@ fn count_json_reports_captures_array() {
     let sb = Sandbox::new("count-json");
     sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
 
-    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.1", "--json"]));
+    let out = run(sb
+        .cmd()
+        .args(["--device", "--count", "3", "--interval", "0.1", "--json"]));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(lines.len(), 1, "json mode emits a single object");
@@ -375,14 +475,18 @@ cp "{fixture}" "$path"
     );
 
     // Plain mode: the two completed paths are already on stdout.
-    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.1"]));
+    let out = run(sb
+        .cmd()
+        .args(["--device", "--count", "3", "--interval", "0.1"]));
     assert!(!out.status.success());
     assert_eq!(out.stdout.lines().count(), 2, "stdout: {}", out.stdout);
     assert!(out.stderr.contains("error:"));
 
     // JSON mode: failure object carries the completed captures.
     std::fs::remove_file(&counter).unwrap();
-    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.1", "--json"]));
+    let out = run(sb
+        .cmd()
+        .args(["--device", "--count", "3", "--interval", "0.1", "--json"]));
     assert!(!out.status.success());
     let v = must_parse(out.stdout.trim());
     assert!(!v.bool("ok"));
@@ -459,7 +563,9 @@ fn setup_check_json_reports_missing_tool_with_detail() {
     let checks = device.arr("checks");
     assert_eq!(checks.len(), 1, "usb check is skipped without the tool");
     assert!(!checks[0].bool("ok"));
-    assert!(checks[0].str("detail").contains("pipx install pymobiledevice3"));
+    assert!(checks[0]
+        .str("detail")
+        .contains("pipx install pymobiledevice3"));
     // Only mirror decides health; a broken device mode alone stays healthy.
     assert!(v.bool("healthy"));
     assert!(out.status.success());
@@ -474,6 +580,24 @@ fn setup_check_text_and_json_agree_on_exit_code() {
     assert_eq!(text.status.code(), json.status.code());
     assert!(text.stdout.contains("mirror (default mode"));
     assert!(text.stdout.contains("✓ pymobiledevice3"));
+}
+
+#[test]
+fn setup_rejects_multiple_sections() {
+    let sb = Sandbox::new("setup-two-sections");
+    let out = run(sb.cmd().args(["setup", "mirror", "remote", "--check"]));
+    assert!(!out.status.success());
+    assert!(
+        out.stderr.contains("at most one section"),
+        "stderr: {}",
+        out.stderr
+    );
+
+    let json = run(sb
+        .cmd()
+        .args(["setup", "mirror", "remote", "--check", "--json"]));
+    assert!(!json.status.success());
+    assert_eq!(must_parse(json.stdout.trim()).str("code"), "usage");
 }
 
 #[test]
@@ -509,10 +633,18 @@ fn auto_json_reports_a_consistent_attempts_story() {
         );
     }
     let winner = attempts.last().unwrap();
-    assert_eq!(winner.str("outcome"), "ok", "the last attempt is the winner");
+    assert_eq!(
+        winner.str("outcome"),
+        "ok",
+        "the last attempt is the winner"
+    );
     assert_eq!(winner.str("mode"), v.str("mode"));
     assert!(Path::new(v.str("path")).is_file());
-    assert!(out.stderr.contains("auto:"), "auto narrates on stderr: {}", out.stderr);
+    assert!(
+        out.stderr.contains("auto:"),
+        "auto narrates on stderr: {}",
+        out.stderr
+    );
 }
 
 #[test]
@@ -520,7 +652,9 @@ fn auto_batch_capture_works_without_remote_leg() {
     let sb = Sandbox::new("auto-count");
     sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
 
-    let out = run(sb.cmd().args(["--auto", "--count", "2", "--interval", "0.1"]));
+    let out = run(sb
+        .cmd()
+        .args(["--auto", "--count", "2", "--interval", "0.1"]));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(lines.len(), 2, "stdout: {}", out.stdout);
@@ -543,6 +677,64 @@ fn auto_conflicts_with_explicit_modes() {
     assert!(last.stderr.contains("--auto does not apply to --last"));
 }
 
+#[test]
+fn auto_with_udid_pins_to_the_device_leg() {
+    let sb = Sandbox::new("auto-udid");
+    sb.install_pmd3_success_shim(10, 10, TWO_DEVICES);
+
+    let out = run(sb
+        .cmd()
+        .args(["--auto", "--udid", "00008101-BBB", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    assert_eq!(
+        v.str("mode"),
+        "device",
+        "only the device leg may win under --udid"
+    );
+    let attempts = v.arr("attempts");
+    assert_eq!(attempts[0].str("mode"), "mirror");
+    assert_eq!(attempts[0].str("outcome"), "skipped");
+    assert!(attempts[0].str("detail").contains("--udid"));
+    assert_eq!(attempts[1].str("mode"), "device");
+    assert_eq!(attempts[1].str("outcome"), "ok");
+
+    let with_udid = sb
+        .shim_calls()
+        .iter()
+        .filter(|c| c.contains("screenshot") && c.contains("--udid 00008101-BBB"))
+        .count();
+    assert_eq!(with_udid, 1, "udid must reach the capture call");
+}
+
+#[test]
+fn auto_with_unknown_udid_fails_without_falling_back() {
+    let sb = Sandbox::new("auto-udid-missing");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--auto", "--udid", "NOPE", "--json"]));
+    assert!(
+        !out.status.success(),
+        "another device must not satisfy --udid"
+    );
+    let v = must_parse(out.stdout.trim());
+    assert!(!v.bool("ok"));
+    assert_eq!(v.str("code"), "capture_failed");
+    let attempts = v.arr("attempts");
+    assert_eq!(attempts.len(), 3);
+    for a in attempts {
+        assert_eq!(
+            a.str("outcome"),
+            "skipped",
+            "mode {}: {}",
+            a.str("mode"),
+            a.str("detail")
+        );
+    }
+    assert!(attempts[1].str("detail").contains("NOPE"));
+}
+
 // --- devices / --udid -------------------------------------------------------
 
 const TWO_DEVICES: &str = r#"[{"Identifier": "00008120-AAA", "DeviceName": "Chris's iPhone", "ProductType": "iPhone15,2", "ProductVersion": "18.5", "ConnectionType": "USB"}, {"Identifier": "00008101-BBB", "DeviceName": "Spare", "ProductType": "iPhone12,8", "ProductVersion": "17.0", "ConnectionType": "USB"}]"#;
@@ -556,7 +748,10 @@ fn devices_lists_one_line_per_device() {
     assert!(out.status.success(), "stderr: {}", out.stderr);
     let lines: Vec<&str> = out.stdout.lines().collect();
     assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0], "00008120-AAA\tChris's iPhone (iPhone15,2, iOS 18.5) USB");
+    assert_eq!(
+        lines[0],
+        "00008120-AAA\tChris's iPhone (iPhone15,2, iOS 18.5) USB"
+    );
     assert_eq!(lines[1], "00008101-BBB\tSpare (iPhone12,8, iOS 17.0) USB");
 }
 
@@ -634,7 +829,13 @@ fn udid_reaches_every_capture_in_a_burst() {
     sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
 
     let out = run(sb.cmd().args([
-        "--device", "--udid", "ABC", "--count", "2", "--interval", "0.1",
+        "--device",
+        "--udid",
+        "ABC",
+        "--count",
+        "2",
+        "--interval",
+        "0.1",
     ]));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     let with_udid = sb
@@ -664,8 +865,18 @@ fn all_capture_features_compose() {
 
     let start = std::time::Instant::now();
     let out = run(sb.cmd().args([
-        "--device", "--json", "--label", "Login Error!", "--delay", "0.2", "--count", "2",
-        "--interval", "0.2", "--udid", "UDID-1",
+        "--device",
+        "--json",
+        "--label",
+        "Login Error!",
+        "--delay",
+        "0.2",
+        "--count",
+        "2",
+        "--interval",
+        "0.2",
+        "--udid",
+        "UDID-1",
     ]));
     assert!(out.status.success(), "stderr: {}", out.stderr);
     assert!(
@@ -684,7 +895,10 @@ fn all_capture_features_compose() {
         let path = Path::new(c.str("path"));
         assert!(path.is_file());
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("clios-screenshot-login-error-"), "label in: {name}");
+        assert!(
+            name.starts_with("clios-screenshot-login-error-"),
+            "label in: {name}"
+        );
         assert_eq!(c.u64("width"), 1179);
     }
 
@@ -710,15 +924,28 @@ fn labeled_batch_and_last_agree_in_configured_dir() {
     assert!(set.status.success());
 
     let burst = run(sb.cmd().env_remove("CLIOS_SCREENSHOT_DIR").args([
-        "--device", "--label", "flow", "--count", "2", "--interval", "0.1",
+        "--device",
+        "--label",
+        "flow",
+        "--count",
+        "2",
+        "--interval",
+        "0.1",
     ]));
     assert!(burst.status.success(), "stderr: {}", burst.stderr);
     let last_line = burst.stdout.lines().last().unwrap().to_string();
 
-    let last = run(sb.cmd().env_remove("CLIOS_SCREENSHOT_DIR").args(["--last", "--json"]));
+    let last = run(sb
+        .cmd()
+        .env_remove("CLIOS_SCREENSHOT_DIR")
+        .args(["--last", "--json"]));
     assert!(last.status.success(), "stderr: {}", last.stderr);
     let v = must_parse(last.stdout.trim());
-    assert_eq!(v.str("path"), last_line, "--last picks the burst's final capture");
+    assert_eq!(
+        v.str("path"),
+        last_line,
+        "--last picks the burst's final capture"
+    );
     assert!(v.str("path").contains("flow-shots/"));
 }
 
@@ -733,7 +960,11 @@ fn auto_composes_with_label_and_json() {
     assert!(v.bool("ok"));
     assert_eq!(v.str("label"), "auto-shot");
     assert!(!v.arr("attempts").is_empty());
-    let name = Path::new(v.str("path")).file_name().unwrap().to_string_lossy().into_owned();
+    let name = Path::new(v.str("path"))
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert!(name.starts_with("clios-screenshot-auto-shot-"));
 }
 
@@ -744,12 +975,24 @@ fn output_dir_flag_composes_with_count_and_json() {
     let dir = sb.root.join("burst-out");
 
     let mut cmd = sb.cmd();
-    cmd.args(["--device", "--count", "2", "--interval", "0.1", "--json", "-o"]);
+    cmd.args([
+        "--device",
+        "--count",
+        "2",
+        "--interval",
+        "0.1",
+        "--json",
+        "-o",
+    ]);
     cmd.arg(format!("{}/", dir.display()));
     let out = run(&mut cmd);
     assert!(out.status.success(), "stderr: {}", out.stderr);
     let v = must_parse(out.stdout.trim());
     for c in v.arr("captures") {
-        assert!(c.str("path").contains("burst-out/"), "capture in -o dir: {}", c.str("path"));
+        assert!(
+            c.str("path").contains("burst-out/"),
+            "capture in -o dir: {}",
+            c.str("path")
+        );
     }
 }

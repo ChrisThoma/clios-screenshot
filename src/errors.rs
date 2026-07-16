@@ -152,19 +152,31 @@ mod tests {
             "no_window"
         );
         assert_eq!(
-            code_of(Some("mirror"), "Launched iPhone Mirroring but its window never appeared."),
+            code_of(
+                Some("mirror"),
+                "Launched iPhone Mirroring but its window never appeared."
+            ),
             "no_window"
         );
         assert_eq!(
-            code_of(Some("device"), "pymobiledevice3 not found; --device needs it."),
+            code_of(
+                Some("device"),
+                "pymobiledevice3 not found; --device needs it."
+            ),
             "tool_missing"
         );
         assert_eq!(
-            code_of(Some("device"), "Developer services on iOS 17+ need a tunnel."),
+            code_of(
+                Some("device"),
+                "Developer services on iOS 17+ need a tunnel."
+            ),
             "tunnel_required"
         );
         assert_eq!(
-            code_of(Some("device"), "No iPhone detected over USB. Plug the phone in with a cable."),
+            code_of(
+                Some("device"),
+                "No iPhone detected over USB. Plug the phone in with a cable."
+            ),
             "no_device"
         );
         assert_eq!(
@@ -172,15 +184,24 @@ mod tests {
             "no_device"
         );
         assert_eq!(
-            code_of(Some("remote"), "Mac shortcut 'clios trigger' not found.\nA Focus named Clios..."),
+            code_of(
+                Some("remote"),
+                "Mac shortcut 'clios trigger' not found.\nA Focus named Clios..."
+            ),
             "shortcut_missing"
         );
         assert_eq!(
-            code_of(Some("remote"), "No new clipboard image appeared within 60s."),
+            code_of(
+                Some("remote"),
+                "No new clipboard image appeared within 60s."
+            ),
             "timeout"
         );
         assert_eq!(
-            code_of(Some("clipboard"), "No image on the clipboard. On your iPhone: take a screenshot."),
+            code_of(
+                Some("clipboard"),
+                "No image on the clipboard. On your iPhone: take a screenshot."
+            ),
             "no_clipboard_image"
         );
         assert_eq!(
@@ -195,13 +216,28 @@ mod tests {
 
     #[test]
     fn retryable_flags_match_taxonomy() {
-        assert!(Fail::classify(Some("remote"), "No new clipboard image appeared within 60s.".into()).retryable);
-        assert!(!Fail::classify(Some("device"), "pymobiledevice3 not found; --device needs it.".into()).retryable);
+        assert!(
+            Fail::classify(
+                Some("remote"),
+                "No new clipboard image appeared within 60s.".into()
+            )
+            .retryable
+        );
+        assert!(
+            !Fail::classify(
+                Some("device"),
+                "pymobiledevice3 not found; --device needs it.".into()
+            )
+            .retryable
+        );
     }
 
     #[test]
     fn unmatched_messages_fall_back_by_mode() {
-        assert_eq!(code_of(Some("device"), "something exploded"), "capture_failed");
+        assert_eq!(
+            code_of(Some("device"), "something exploded"),
+            "capture_failed"
+        );
         assert!(Fail::classify(Some("device"), "something exploded".into()).retryable);
         assert_eq!(code_of(None, "something exploded"), "unknown");
     }

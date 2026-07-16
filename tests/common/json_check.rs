@@ -146,8 +146,7 @@ fn parse_string(bytes: &[u8], pos: &mut usize) -> Result<String, String> {
                             .get(*pos..*pos + 4)
                             .and_then(|h| std::str::from_utf8(h).ok())
                             .ok_or("truncated \\u escape")?;
-                        let code =
-                            u32::from_str_radix(hex, 16).map_err(|_| "bad \\u escape")?;
+                        let code = u32::from_str_radix(hex, 16).map_err(|_| "bad \\u escape")?;
                         *pos += 4;
                         let c = char::from_u32(code).ok_or("bad \\u codepoint")?;
                         let mut buf = [0u8; 4];

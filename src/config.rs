@@ -54,6 +54,27 @@ pub fn set_default_dir(dir: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The `config` JSON report: each destination layer plus the one that wins
+/// (the -o flag, being per-invocation, is the caller's own knowledge).
+pub fn show_json() -> String {
+    let env_dir = std::env::var("CLIOS_SCREENSHOT_DIR").ok();
+    let configured = default_dir();
+    let effective = env_dir
+        .clone()
+        .map(PathBuf::from)
+        .or_else(|| configured.clone())
+        .unwrap_or_else(|| PathBuf::from("."));
+    crate::json::Obj::new()
+        .bool("ok", true)
+        .opt_str("env_dir", env_dir.as_deref())
+        .opt_str(
+            "configured_dir",
+            configured.as_deref().map(Path::to_string_lossy).as_deref(),
+        )
+        .str("effective_dir", &effective.to_string_lossy())
+        .finish()
+}
+
 /// Print the effective destination and where each layer comes from.
 pub fn show() {
     println!("destination resolution order:");

@@ -90,6 +90,22 @@ pub(crate) fn usb_device_connected(tool: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// True when a device with exactly this udid shows up in `usbmux list`.
+pub(crate) fn udid_connected(tool: &Path, udid: &str) -> bool {
+    Command::new(tool)
+        .args(["usbmux", "list"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            split_top_level_objects(&stdout)
+                .iter()
+                .any(|obj| extract_string_field(obj, "Identifier").as_deref() == Some(udid))
+        })
+        .unwrap_or(false)
+}
+
 /// Capture a native-resolution screenshot from the USB-connected device.
 /// `udid` targets a specific device when several are plugged in.
 pub fn capture_device(path: &Path, udid: Option<&str>) -> Result<(), String> {
@@ -222,6 +238,43 @@ mod tests {
         {"Identifier": "00008120-AAA", "DeviceName": "Chris's \"work\" iPhone", "ProductType": "iPhone15,2", "ProductVersion": "18.5", "ConnectionType": "USB"},
         {"Identifier": "00008120-BBB", "DeviceName": "Spare", "ProductType": "iPhone12,8", "ProductVersion": "17.0", "ConnectionType": "Network"}
     ]"#;
+
+    /// A fake pymobiledevice3 that prints `stdout` for any invocation.
+    fn shim_tool(name: &str, stdout: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("clios-device-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pymobiledevice3");
+        std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn udid_connected_matches_the_exact_identifier() {
+        let tool = shim_tool("udid-two", FIXTURE);
+        assert!(udid_connected(&tool, "00008120-AAA"));
+        assert!(udid_connected(&tool, "00008120-BBB"));
+        assert!(!udid_connected(&tool, "00008120-CCC"));
+        assert!(
+            !udid_connected(&tool, "00008120"),
+            "prefixes must not match"
+        );
+        let _ = std::fs::remove_dir_all(tool.parent().unwrap());
+    }
+
+    #[test]
+    fn udid_connected_is_false_with_no_devices_or_no_tool() {
+        let tool = shim_tool("udid-empty", "[]");
+        assert!(!udid_connected(&tool, "00008120-AAA"));
+        let _ = std::fs::remove_dir_all(tool.parent().unwrap());
+        assert!(!udid_connected(
+            Path::new("/nonexistent/pmd3"),
+            "00008120-AAA"
+        ));
+    }
 
     #[test]
     fn splits_objects_despite_quoted_braces() {

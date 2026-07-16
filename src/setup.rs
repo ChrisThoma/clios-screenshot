@@ -68,7 +68,11 @@ impl Check {
             name,
             label: label.into(),
             ok,
-            detail: if ok { String::new() } else { detail.to_string() },
+            detail: if ok {
+                String::new()
+            } else {
+                detail.to_string()
+            },
         }
     }
 }
@@ -108,7 +112,12 @@ fn check_mirror() -> ModeReport {
                 permission,
                 "grant it: System Settings > Privacy & Security > Screen & System Audio Recording",
             ),
-            Check::new("mirroring_paired", "iPhone Mirroring paired", paired, detail),
+            Check::new(
+                "mirroring_paired",
+                "iPhone Mirroring paired",
+                paired,
+                detail,
+            ),
         ],
         notes: Vec::new(),
     }
@@ -123,8 +132,9 @@ fn check_clipboard() -> ModeReport {
             name: "universal_clipboard",
             label: "no installation needed".to_string(),
             ok: true,
-            detail: "requires Handoff on both devices (System Settings > General > AirDrop & Handoff)"
-                .to_string(),
+            detail:
+                "requires Handoff on both devices (System Settings > General > AirDrop & Handoff)"
+                    .to_string(),
         }],
         notes: vec![
             "     usage: take a screenshot on the phone, tap the thumbnail, tap Copy,".to_string(),
@@ -745,6 +755,32 @@ fn generate_shortcut(name: &str, plist: &str) -> Result<PathBuf, String> {
     Ok(signed)
 }
 
+/// Run this same binary with `args` plus a temp output path; delete the
+/// artifact afterwards. Proves a mode end-to-end.
+fn test_capture(args: &[&str]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = std::env::temp_dir().join(format!("clios-setup-test-{}.png", std::process::id()));
+    let result = Command::new(exe)
+        .args(args)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let ok = result.status.success() && out.exists();
+    let _ = std::fs::remove_file(&out);
+    if ok {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        Err(stderr
+            .trim()
+            .lines()
+            .last()
+            .unwrap_or("capture failed")
+            .to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,31 +824,5 @@ mod tests {
         assert!(check.detail.is_empty());
         let check = Check::new("x", "X", false, "needed");
         assert_eq!(check.detail, "needed");
-    }
-}
-
-/// Run this same binary with `args` plus a temp output path; delete the
-/// artifact afterwards. Proves a mode end-to-end.
-fn test_capture(args: &[&str]) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = std::env::temp_dir().join(format!("clios-setup-test-{}.png", std::process::id()));
-    let result = Command::new(exe)
-        .args(args)
-        .arg("-o")
-        .arg(&out)
-        .output()
-        .map_err(|e| e.to_string())?;
-    let ok = result.status.success() && out.exists();
-    let _ = std::fs::remove_file(&out);
-    if ok {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        Err(stderr
-            .trim()
-            .lines()
-            .last()
-            .unwrap_or("capture failed")
-            .to_string())
     }
 }

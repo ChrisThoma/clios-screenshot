@@ -102,5 +102,5 @@ pub fn capture_clipboard(path: &Path, wait: u64) -> Result<(), String> {
         wait_for_new_image(&baseline, wait)?
     };
 
-    std::fs::write(path, image).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    crate::capture::write_atomic(path, &image)
 }

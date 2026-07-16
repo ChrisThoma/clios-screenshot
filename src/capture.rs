@@ -53,6 +53,21 @@ pub fn capture_window(window_id: u32, path: &Path) -> Result<(), String> {
     })
 }
 
+/// Write `bytes` to a sibling temp file, then rename into place, so a failed
+/// or interrupted write can never truncate an existing destination and
+/// readers never observe a partial image.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp_path = temp_path_for(path);
+    std::fs::write(&temp_path, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&temp_path);
+        format!("Cannot write {}: {e}", path.display())
+    })?;
+    std::fs::rename(&temp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp_path);
+        format!("Cannot move captured image to {}: {e}", path.display())
+    })
+}
+
 /// Unique, non-hidden temp path next to `path` (screencapture refuses to
 /// write dotfiles). Shared by every capture backend that writes files, so
 /// a pre-existing destination can never be mistaken for a fresh capture.
@@ -78,6 +93,44 @@ pub(crate) fn temp_path_for(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("clios-capture-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_atomic_replaces_destination_and_leaves_no_temp() {
+        let dir = test_dir("atomic-ok");
+        let dest = dir.join("out.png");
+        std::fs::write(&dest, b"old").unwrap();
+        write_atomic(&dest, b"new").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temp file left behind"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_atomic_failure_leaves_existing_destination_intact() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("atomic-fail");
+        let dest = dir.join("out.png");
+        std::fs::write(&dest, b"old").unwrap();
+        // A read-only directory makes the sibling temp-file write fail.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = write_atomic(&dest, b"new");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.unwrap_err().starts_with("Cannot write"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn temp_path_is_sibling_of_destination() {

@@ -95,5 +95,5 @@ pub fn capture_remote(path: &Path, wait: u64) -> Result<(), String> {
              automation.\n{SETUP_HINT}"
         )
     })?;
-    std::fs::write(path, image).map_err(|e| format!("Cannot write {}: {e}", path.display()))
+    crate::capture::write_atomic(path, &image)
 }
