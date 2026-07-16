@@ -6,6 +6,7 @@
 
 mod capture;
 mod clipboard;
+mod config;
 mod device;
 mod ffi;
 mod remote;
@@ -24,6 +25,7 @@ clios-screenshot: screenshot your iPhone from the Mac terminal
 USAGE
   clios-screenshot [MODE] [OPTIONS]
   clios-screenshot setup [SECTION] [--check]
+  clios-screenshot config [dir <path>]
 
 MODES
   (default)       Capture the iPhone Mirroring window. Phone locked nearby.
@@ -47,8 +49,15 @@ SETUP
   setup --check         Report status only; exit 1 if the default mode is
                         unusable. Never prompts, never changes anything.
 
+CONFIG
+  config dir <path>     Set a permanent default screenshot directory
+  config                Show where screenshots go and why
+
+Destination precedence: -o flag, then CLIOS_SCREENSHOT_DIR, then the
+configured dir, then the current directory.
+
 ENVIRONMENT
-  CLIOS_SCREENSHOT_DIR                Default output directory (default: cwd)
+  CLIOS_SCREENSHOT_DIR                Overrides the configured directory
   CLIOS_SCREENSHOT_TRIGGER_SHORTCUT   Shortcut --remote runs ('clios trigger')
 
 The saved image's absolute path is always the last line on stdout:
@@ -121,6 +130,7 @@ fn parse_args() -> Result<Args, String> {
 fn default_dir() -> PathBuf {
     std::env::var_os("CLIOS_SCREENSHOT_DIR")
         .map(PathBuf::from)
+        .or_else(config::default_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -265,8 +275,32 @@ fn run_setup(rest: &[String]) -> Result<bool, String> {
     setup::run(section, check_only)
 }
 
+fn run_config(rest: &[String]) -> Result<(), String> {
+    match rest {
+        [] => {
+            config::show();
+            Ok(())
+        }
+        [key, value] if key == "dir" => {
+            let path = config::set_default_dir(value)?;
+            println!("default screenshot directory set to {}", path.display());
+            Ok(())
+        }
+        _ => Err("usage: clios-screenshot config [dir <path>]".to_string()),
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("config") {
+        match run_config(&argv[1..]) {
+            Ok(()) => return,
+            Err(message) => {
+                eprintln!("error: {message}");
+                std::process::exit(1);
+            }
+        }
+    }
     if argv.first().map(String::as_str) == Some("setup") {
         match run_setup(&argv[1..]) {
             Ok(true) => return,

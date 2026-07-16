@@ -109,15 +109,29 @@ shortcuts sync to the phone through your Shortcuts library.
 ```
 clios-screenshot [MODE] [OPTIONS]
 clios-screenshot setup [mirror|clipboard|device|remote] [--check]
+clios-screenshot config [dir <path>]
 
 -o, --output <PATH>   Save to PATH, or into it if it's a directory
     --wait <SECS>     --clipboard/--remote: wait for the image to arrive
     --last            Print the newest saved screenshot; capture nothing
 ```
 
+### Where screenshots go
+
+Set a permanent destination once:
+
+```console
+$ clios-screenshot config dir ~/Pictures/clios
+```
+
+Precedence, highest first: the `-o` flag, the `CLIOS_SCREENSHOT_DIR`
+environment variable, the configured dir, the current directory.
+`clios-screenshot config` shows the current resolution. The setting lives in
+`~/.config/clios-screenshot/config`.
+
 | Environment variable | Meaning | Default |
 | --- | --- | --- |
-| `CLIOS_SCREENSHOT_DIR` | Output directory when `-o` is omitted | cwd |
+| `CLIOS_SCREENSHOT_DIR` | Overrides the configured directory | unset |
 | `CLIOS_SCREENSHOT_TRIGGER_SHORTCUT` | Mac shortcut `--remote` runs | `clios trigger` |
 
 ## Troubleshooting
