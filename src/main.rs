@@ -9,7 +9,9 @@ mod clipboard;
 mod config;
 mod device;
 mod ffi;
+#[allow(dead_code)] // wired up with --json
 mod json;
+#[allow(dead_code)] // wired up with --json
 mod png;
 mod remote;
 mod setup;
