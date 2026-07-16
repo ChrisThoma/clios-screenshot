@@ -4,6 +4,7 @@
 
 mod common;
 
+use common::json_check::must_parse;
 use common::{run, set_mtime_past, write_fake_png, Sandbox};
 use std::path::Path;
 
@@ -139,4 +140,106 @@ fn config_dir_persists_and_is_used_for_captures() {
         "capture should honor configured dir: {}",
         out.stdout
     );
+}
+
+// --- --json output --------------------------------------------------------
+
+#[test]
+fn json_capture_success_reports_full_metadata() {
+    let sb = Sandbox::new("json-success");
+    sb.install_pmd3_success_shim(1179, 2556, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--device", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    assert_eq!(v.str("mode"), "device");
+    let path = Path::new(v.str("path"));
+    assert!(path.is_absolute() && path.is_file());
+    assert_eq!(v.u64("width"), 1179);
+    assert_eq!(v.u64("height"), 2556);
+    assert_eq!(v.u64("bytes"), std::fs::metadata(path).unwrap().len());
+    let created = v.str("created_at");
+    assert!(
+        created.len() == 20 && created.ends_with('Z') && created.contains('T'),
+        "created_at should be ISO8601: {created}"
+    );
+    assert!(v.get("duration_ms").is_some());
+}
+
+#[test]
+fn json_capture_failure_reports_stable_code() {
+    let sb = Sandbox::new("json-tunnel");
+    sb.install_pmd3_failing_shim("ERROR RemoteServiceDiscoveryService requires tunnel");
+
+    let out = run(sb.cmd().args(["--device", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert!(!v.bool("ok"));
+    assert_eq!(v.str("code"), "tunnel_required");
+    assert!(!v.bool("retryable"));
+    assert!(v.str("message").contains("tunnel"));
+    assert!(v.str("hint").contains("tunneld"));
+    assert!(out.stderr.contains("error:"), "error still mirrored to stderr");
+}
+
+#[test]
+fn json_reports_tool_missing_without_shim() {
+    let sb = Sandbox::new("json-no-tool");
+    let out = run(sb.cmd().args(["--device", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "tool_missing");
+    assert!(!v.bool("retryable"));
+}
+
+#[test]
+fn json_usage_error_is_structured() {
+    let sb = Sandbox::new("json-usage");
+    let out = run(sb.cmd().args(["--device", "--wait", "5", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+    assert!(v.str("message").contains("--wait only applies"));
+}
+
+#[test]
+fn json_last_reports_file_metadata_without_mode() {
+    let sb = Sandbox::new("json-last");
+    let shot = sb.shots.join("clios-screenshot-x.png");
+    write_fake_png(&shot, 828, 1792);
+
+    let out = run(sb.cmd().args(["--last", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    assert!(v.get("mode").is_none(), "--last has no capture mode");
+    assert_eq!(v.u64("width"), 828);
+    assert_eq!(v.u64("height"), 1792);
+    assert!(v.str("path").ends_with("clios-screenshot-x.png"));
+    assert!(v.str("created_at").ends_with('Z'));
+}
+
+#[test]
+fn json_last_failure_on_empty_dir() {
+    let sb = Sandbox::new("json-last-empty");
+    let out = run(sb.cmd().args(["--last", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "no_screenshots");
+}
+
+#[test]
+fn plain_capture_warns_on_non_png_output() {
+    let sb = Sandbox::new("plain-non-png");
+    sb.install_shim(
+        "pymobiledevice3",
+        r#"if [ "$1" = "usbmux" ]; then echo '[{"Identifier": "X"}]'; exit 0; fi
+for a in "$@"; do path="$a"; done
+echo "not a png" > "$path"
+"#,
+    );
+    let out = run(sb.cmd().arg("--device"));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("does not look like a PNG"));
 }

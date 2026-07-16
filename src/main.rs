@@ -8,10 +8,9 @@ mod capture;
 mod clipboard;
 mod config;
 mod device;
+mod errors;
 mod ffi;
-#[allow(dead_code)] // wired up with --json
 mod json;
-#[allow(dead_code)] // wired up with --json
 mod png;
 mod remote;
 mod setup;
@@ -20,6 +19,8 @@ mod window;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use errors::Fail;
 
 static FILENAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -82,14 +83,20 @@ struct Args {
     last: bool,
     mode: Mode,
     wait: u64,
+    json: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         output: None,
         last: false,
         mode: Mode::Mirror,
         wait: 0,
+        json: false,
     };
     let set_mode = |args: &mut Args, mode: Mode, flag: &str| {
         if args.mode != Mode::Mirror {
@@ -98,7 +105,7 @@ fn parse_args() -> Result<Args, String> {
         args.mode = mode;
         Ok(())
     };
-    let mut it = std::env::args().skip(1);
+    let mut it = it;
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-o" | "--output" => {
@@ -106,6 +113,7 @@ fn parse_args() -> Result<Args, String> {
                 args.output = Some(PathBuf::from(value));
             }
             "--last" => args.last = true,
+            "--json" => args.json = true,
             "--clipboard" => set_mode(&mut args, Mode::Clipboard, "--clipboard")?,
             "--device" => set_mode(&mut args, Mode::Device, "--device")?,
             "--remote" => set_mode(&mut args, Mode::Remote, "--remote")?,
@@ -235,32 +243,142 @@ fn newest_screenshot(dir: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("No clios-screenshot-*.png files in {}", dir.display()))
 }
 
-fn run() -> Result<PathBuf, String> {
-    let args = parse_args()?;
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Mirror => "mirror",
+        Mode::Clipboard => "clipboard",
+        Mode::Device => "device",
+        Mode::Remote => "remote",
+    }
+}
 
-    if args.last {
-        let dir = resolve_last_dir(args.output);
-        return newest_screenshot(&dir);
+/// Everything --json reports about one saved image.
+struct CaptureInfo {
+    path: PathBuf,
+    width: Option<u32>,
+    height: Option<u32>,
+    bytes: u64,
+    created_at: String,
+}
+
+impl CaptureInfo {
+    /// Inspect a saved file. `path` is made absolute here so callers can
+    /// print it directly.
+    fn describe(path: &Path, created_at: String) -> CaptureInfo {
+        let path = absolute(path);
+        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let dims = png::file_dimensions(&path);
+        CaptureInfo {
+            path,
+            width: dims.map(|d| d.0),
+            height: dims.map(|d| d.1),
+            bytes,
+            created_at,
+        }
     }
 
-    if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
-        return Err("--wait only applies to --clipboard and --remote".to_string());
+    fn fill_json(&self, obj: &mut json::Obj) {
+        obj.str("path", &self.path.to_string_lossy())
+            .opt_u64("width", self.width.map(u64::from))
+            .opt_u64("height", self.height.map(u64::from))
+            .u64("bytes", self.bytes)
+            .str("created_at", &self.created_at);
     }
+}
 
-    let path = resolve_output(args.output)?;
-    match args.mode {
-        Mode::Clipboard => clipboard::capture_clipboard(&path, args.wait)?,
-        Mode::Device => device::capture_device(&path)?,
-        Mode::Remote => remote::capture_remote(&path, args.wait)?,
+struct Outcome {
+    /// Capture mode that produced the file; None for --last.
+    mode: Option<&'static str>,
+    info: CaptureInfo,
+    duration_ms: u128,
+}
+
+impl Outcome {
+    fn to_json(&self) -> String {
+        let mut obj = json::Obj::new();
+        obj.bool("ok", true);
+        obj.opt_str("mode", self.mode);
+        self.info.fill_json(&mut obj);
+        obj.u64("duration_ms", self.duration_ms as u64);
+        obj.finish()
+    }
+}
+
+/// UTC timestamp like 2026-07-16T18:07:05Z for the given unix epoch seconds.
+fn iso8601_from_epoch(epoch_secs: u64) -> String {
+    Command::new("/bin/date")
+        .args(["-u", "-r", &epoch_secs.to_string(), "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| epoch_secs.to_string())
+}
+
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn capture_once(mode: Mode, path: &Path, wait: u64) -> Result<(), String> {
+    match mode {
+        Mode::Clipboard => clipboard::capture_clipboard(path, wait),
+        Mode::Device => device::capture_device(path),
+        Mode::Remote => remote::capture_remote(path, wait),
         Mode::Mirror => {
             let window = window::find_mirroring_window()?;
             for warning in window::preflight_warnings(&window) {
                 eprintln!("warning: {warning}");
             }
-            capture::capture_window(window.id, &path)?;
+            capture::capture_window(window.id, path)
         }
     }
-    Ok(path)
+}
+
+fn run(args: Args) -> Result<Outcome, Fail> {
+    let started = std::time::Instant::now();
+
+    if args.last {
+        let dir = resolve_last_dir(args.output);
+        let path = newest_screenshot(&dir).map_err(|m| Fail::classify(None, m))?;
+        let mtime = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or_else(epoch_now);
+        return Ok(Outcome {
+            mode: None,
+            info: CaptureInfo::describe(&path, iso8601_from_epoch(mtime)),
+            duration_ms: started.elapsed().as_millis(),
+        });
+    }
+
+    if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
+        return Err(Fail::usage(
+            "--wait only applies to --clipboard and --remote".to_string(),
+        ));
+    }
+
+    let name = mode_name(args.mode);
+    let path = resolve_output(args.output).map_err(|m| Fail::classify(Some(name), m))?;
+    capture_once(args.mode, &path, args.wait).map_err(|m| Fail::classify(Some(name), m))?;
+    let info = CaptureInfo::describe(&path, iso8601_from_epoch(epoch_now()));
+    if info.width.is_none() {
+        eprintln!(
+            "warning: saved file does not look like a PNG: {}",
+            info.path.display()
+        );
+    }
+    Ok(Outcome {
+        mode: Some(name),
+        info,
+        duration_ms: started.elapsed().as_millis(),
+    })
 }
 
 fn run_setup(rest: &[String]) -> Result<bool, String> {
@@ -316,10 +434,23 @@ fn main() {
         }
     }
 
-    match run() {
-        Ok(path) => println!("{}", absolute(&path).display()),
-        Err(message) => {
-            eprintln!("error: {message}");
+    // Even usage errors should come back as JSON when the caller asked for
+    // it, so detect the flag before parsing can fail.
+    let json_requested = argv.iter().any(|a| a == "--json");
+    let result = parse_args().map_err(Fail::usage).and_then(run);
+    match result {
+        Ok(outcome) => {
+            if json_requested {
+                println!("{}", outcome.to_json());
+            } else {
+                println!("{}", outcome.info.path.display());
+            }
+        }
+        Err(fail) => {
+            eprintln!("error: {}", fail.message);
+            if json_requested {
+                println!("{}", fail.to_json());
+            }
             std::process::exit(1);
         }
     }
