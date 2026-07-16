@@ -22,7 +22,7 @@ const AUTOMATION_STEPS: &str = r#"    On the iPhone, in the Shortcuts app > Auto
 const SHOT_SHORTCUT: &str = "clios shot";
 
 const SHOT_STEPS: &str = r#"         Set Focus: turn Clios Off   (first, so no Focus pill in the shot)
-         Wait 1 second
+         Wait 2 seconds
          Take Screenshot
          Copy to Clipboard"#;
 
@@ -318,7 +318,7 @@ fn setup_remote(wizard: bool) -> Result<(), String> {
         if have_shot {
             ""
         } else {
-            "actions: Set Focus Clios Off > Wait 1s > Take Screenshot > Copy to Clipboard (run setup to auto-generate)"
+            "actions: Set Focus Clios Off > Wait 2s > Take Screenshot > Copy to Clipboard (run setup to auto-generate)"
         },
     );
 
@@ -418,7 +418,7 @@ const SHOT_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 			<key>WFWorkflowActionParameters</key>
 			<dict>
 				<key>WFDelayTime</key>
-				<integer>1</integer>
+				<integer>2</integer>
 			</dict>
 		</dict>
 		<dict>

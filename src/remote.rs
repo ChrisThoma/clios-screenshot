@@ -16,7 +16,7 @@ One-time setup for --remote (or run `clios-screenshot setup remote` to be guided
   1. Create a 'Clios' Focus (Settings > Focus > '+' > Custom) and enable
      'Share Across Devices'.
   2. Mac shortcut 'clios trigger': one action, Set Focus > Clios On.
-  3. Shortcut 'clios shot': Set Focus > Clios Off, Wait 1s, Take Screenshot,
+  3. Shortcut 'clios shot': Set Focus > Clios Off, Wait 2s, Take Screenshot,
      Copy to Clipboard. Create it on either device; the Shortcuts library syncs.
   4. iPhone automation: When Clios turns On > Run Immediately (with 'Notify
      When Run' OFF) > run 'clios shot'.";

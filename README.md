@@ -95,7 +95,7 @@ shortcuts sync to the phone through your Shortcuts library.
 3. **Capture shortcut.** Create **clios shot** with these actions, in order:
    1. *Set Focus* → **Clios** → **Off**, first, so the Focus pill in the
       status bar isn't in your screenshot
-   2. *Wait* → 1 second, to let the pill and any banner fade
+   2. *Wait* → 2 seconds, to let the pill and any banner fade
    3. *Take Screenshot*
    4. *Copy to Clipboard* (its input should be the screenshot; that's the
       default chaining)
