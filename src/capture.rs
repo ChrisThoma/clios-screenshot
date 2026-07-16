@@ -53,7 +53,10 @@ pub fn capture_window(window_id: u32, path: &Path) -> Result<(), String> {
     })
 }
 
-fn temp_path_for(path: &Path) -> PathBuf {
+/// Unique, non-hidden temp path next to `path` (screencapture refuses to
+/// write dotfiles). Shared by every capture backend that writes files, so
+/// a pre-existing destination can never be mistaken for a fresh capture.
+pub(crate) fn temp_path_for(path: &Path) -> PathBuf {
     let stem = path
         .file_name()
         .and_then(|name| name.to_str())

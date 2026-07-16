@@ -57,16 +57,32 @@ pub fn capture_remote(path: &Path, wait: u64) -> Result<(), String> {
     let baseline = crate::clipboard::read_clipboard_png()?;
     eprintln!("✓ clipboard baseline taken");
 
-    let status = Command::new("/usr/bin/shortcuts")
+    let output = Command::new("/usr/bin/shortcuts")
         .args(["run", &name])
         .output()
         .map_err(|e| format!("Failed to run shortcuts CLI: {e}"))?;
-    let stderr = String::from_utf8_lossy(&status.stderr);
-    if !stderr.trim().is_empty() {
+    // `shortcuts run` reports missing shortcuts on stderr with exit 0, and
+    // could plausibly fail with a nonzero exit and quiet stderr — treat
+    // either signal as failure so a later unrelated clipboard image can't
+    // be misattributed to a trigger that never fired.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() || !stderr.trim().is_empty() {
         eprintln!("✗ trigger failed to run");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = [stderr.trim(), stdout.trim()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ");
         return Err(format!(
-            "Trigger shortcut '{name}' failed: {}",
-            stderr.trim()
+            "Trigger shortcut '{name}' failed ({}): {}",
+            output.status,
+            if detail.is_empty() {
+                "(no output)"
+            } else {
+                &detail
+            }
         ));
     }
     eprintln!("✓ trigger fired (Clios Focus turned on; the phone automation takes it from here)");

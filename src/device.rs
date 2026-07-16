@@ -93,18 +93,30 @@ pub(crate) fn usb_device_connected(tool: &Path) -> bool {
 /// Capture a native-resolution screenshot from the USB-connected device.
 pub fn capture_device(path: &Path) -> Result<(), String> {
     let tool = find_pymobiledevice3()?;
+    // Write to a fresh temp file and rename on success; validating the
+    // final destination directly would let a pre-existing file at `path`
+    // pass as a new capture if the tool exits 0 without writing.
+    let temp_path = crate::capture::temp_path_for(path);
     let output = Command::new(&tool)
         .args(["developer", "dvt", "screenshot"])
-        .arg(path)
+        .arg(&temp_path)
         .output()
         .map_err(|e| format!("Failed to run {}: {e}", tool.display()))?;
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
+        let _ = std::fs::remove_file(&temp_path);
         return Err(diagnose(&stderr));
     }
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.len() > 0 => Ok(()),
-        _ => Err(diagnose(&stderr)),
+    match std::fs::metadata(&temp_path) {
+        Ok(meta) if meta.len() > 0 => {}
+        _ => {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(diagnose(&stderr));
+        }
     }
+    std::fs::rename(&temp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temp_path);
+        format!("Cannot move captured image to {}: {e}", path.display())
+    })
 }
