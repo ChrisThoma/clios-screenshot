@@ -242,12 +242,18 @@ fn setup_remote(wizard: bool) -> Result<(), String> {
 
     println!("  One-time pieces (Apple provides no API for the last two):");
     if !have_shortcut && wizard {
+        // The Focus must exist BEFORE the shortcut is edited: the Set Focus
+        // action's picker only lists modes that already exist, so doing it
+        // in the other order shows a puzzling DND-only menu.
+        println!("  First, the Focus itself — the shortcut's Focus picker only lists");
+        println!("  modes that already exist:");
+        println!("{FOCUS_STEPS}");
+        pause("Create the Clios Focus (and enable Share Across Devices)");
         match generate_trigger_shortcut(&name) {
             Ok(path) => {
                 println!("  Opening a ready-made '{name}' shortcut. In the dialog:");
-                println!("  click 'Add Shortcut', then open it and set its Focus to 'Clios'");
-                println!("  (create the Focus first if needed, see below).");
-                println!("{FOCUS_STEPS}");
+                println!("  click 'Add Shortcut', then open it and change the action's Focus");
+                println!("  from 'Do Not Disturb' to 'Clios', turning it ON.");
                 let _ = Command::new("/usr/bin/open").arg(&path).status();
                 pause("Add the shortcut and point it at the Clios Focus");
                 have_shortcut = remote::shortcut_exists(&name)?;
