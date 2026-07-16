@@ -542,3 +542,115 @@ fn auto_conflicts_with_explicit_modes() {
     assert!(!last.status.success());
     assert!(last.stderr.contains("--auto does not apply to --last"));
 }
+
+// --- devices / --udid -------------------------------------------------------
+
+const TWO_DEVICES: &str = r#"[{"Identifier": "00008120-AAA", "DeviceName": "Chris's iPhone", "ProductType": "iPhone15,2", "ProductVersion": "18.5", "ConnectionType": "USB"}, {"Identifier": "00008101-BBB", "DeviceName": "Spare", "ProductType": "iPhone12,8", "ProductVersion": "17.0", "ConnectionType": "USB"}]"#;
+
+#[test]
+fn devices_lists_one_line_per_device() {
+    let sb = Sandbox::new("devices-text");
+    sb.install_pmd3_success_shim(10, 10, TWO_DEVICES);
+
+    let out = run(sb.cmd().arg("devices"));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], "00008120-AAA\tChris's iPhone (iPhone15,2, iOS 18.5) USB");
+    assert_eq!(lines[1], "00008101-BBB\tSpare (iPhone12,8, iOS 17.0) USB");
+}
+
+#[test]
+fn devices_json_passes_usbmux_output_through() {
+    let sb = Sandbox::new("devices-json");
+    sb.install_pmd3_success_shim(10, 10, TWO_DEVICES);
+
+    let out = run(sb.cmd().args(["devices", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    let devices = v.as_arr();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].str("Identifier"), "00008120-AAA");
+    assert_eq!(devices[1].str("DeviceName"), "Spare");
+}
+
+#[test]
+fn devices_with_none_connected_fails() {
+    let sb = Sandbox::new("devices-empty");
+    sb.install_pmd3_success_shim(10, 10, "[]");
+
+    let out = run(sb.cmd().arg("devices"));
+    assert!(!out.status.success());
+    assert!(out.stderr.contains("No iPhone detected over USB"));
+
+    // JSON mode passes the empty array through: parseable, zero devices.
+    let json = run(sb.cmd().args(["devices", "--json"]));
+    assert!(json.status.success());
+    assert!(must_parse(json.stdout.trim()).as_arr().is_empty());
+}
+
+#[test]
+fn devices_without_tool_reports_tool_missing() {
+    let sb = Sandbox::new("devices-no-tool");
+    let text = run(sb.cmd().arg("devices"));
+    assert!(!text.status.success());
+    assert!(text.stderr.contains("pymobiledevice3 not found"));
+
+    let json = run(sb.cmd().args(["devices", "--json"]));
+    assert!(!json.status.success());
+    let v = must_parse(json.stdout.trim());
+    assert_eq!(v.str("code"), "tool_missing");
+}
+
+#[test]
+fn devices_rejects_unknown_arguments() {
+    let sb = Sandbox::new("devices-bad-arg");
+    let out = run(sb.cmd().args(["devices", "--verbose"]));
+    assert!(!out.status.success());
+    assert!(out.stderr.contains("Unknown argument for devices"));
+}
+
+#[test]
+fn udid_is_passed_through_to_the_tool() {
+    let sb = Sandbox::new("udid-passthrough");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--device", "--udid", "00008120-AAA"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let calls = sb.shim_calls();
+    let screenshot_call = calls
+        .iter()
+        .find(|c| c.contains("screenshot"))
+        .expect("shim should record the screenshot call");
+    assert!(
+        screenshot_call.contains("--udid 00008120-AAA"),
+        "udid must reach pymobiledevice3: {screenshot_call}"
+    );
+}
+
+#[test]
+fn udid_reaches_every_capture_in_a_burst() {
+    let sb = Sandbox::new("udid-burst");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args([
+        "--device", "--udid", "ABC", "--count", "2", "--interval", "0.1",
+    ]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let with_udid = sb
+        .shim_calls()
+        .iter()
+        .filter(|c| c.contains("screenshot") && c.contains("--udid ABC"))
+        .count();
+    assert_eq!(with_udid, 2);
+}
+
+#[test]
+fn udid_outside_device_modes_is_a_usage_error() {
+    let sb = Sandbox::new("udid-conflict");
+    let out = run(sb.cmd().args(["--clipboard", "--udid", "X", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+    assert!(v.str("message").contains("--udid only applies"));
+}

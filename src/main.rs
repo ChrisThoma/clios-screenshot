@@ -89,6 +89,7 @@ struct Args {
     count: u32,
     interval: Option<f64>,
     auto: bool,
+    udid: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -107,6 +108,7 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
         count: 1,
         interval: None,
         auto: false,
+        udid: None,
     };
     let set_mode = |args: &mut Args, mode: Mode, flag: &str| {
         if args.mode != Mode::Mirror {
@@ -125,6 +127,10 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--last" => args.last = true,
             "--json" => args.json = true,
             "--auto" => args.auto = true,
+            "--udid" => {
+                let value = it.next().ok_or(format!("{arg} requires a device UDID"))?;
+                args.udid = Some(value);
+            }
             "--label" => {
                 let value = it.next().ok_or(format!("{arg} requires a name"))?;
                 args.label = Some(sanitize_label(&value)?);
@@ -225,6 +231,9 @@ fn validate(args: &Args) -> Result<(), String> {
     }
     if args.interval.is_some() && args.count < 2 {
         return Err("--interval requires --count 2 or more".to_string());
+    }
+    if args.udid.is_some() && !args.auto && args.mode != Mode::Device {
+        return Err("--udid only applies to --device and --auto captures".to_string());
     }
     if args.count > 1 {
         if let Some(p) = &args.output {
@@ -505,7 +514,7 @@ fn run_auto_engine(legs: Vec<AutoLeg>) -> (Vec<Attempt>, Result<(Mode, PathBuf),
 fn build_auto_legs(args: &Args) -> Vec<AutoLeg<'_>> {
     let capture_to = move |mode: Mode, wait: u64, args: &Args| -> Result<PathBuf, String> {
         let path = resolve_output(args.output.clone(), args.label.as_deref())?;
-        capture_once(mode, &path, wait).map(|()| path)
+        capture_once(mode, &path, wait, args.udid.as_deref()).map(|()| path)
     };
 
     let mut legs = vec![
@@ -614,10 +623,10 @@ fn epoch_now() -> u64 {
         .unwrap_or(0)
 }
 
-fn capture_once(mode: Mode, path: &Path, wait: u64) -> Result<(), String> {
+fn capture_once(mode: Mode, path: &Path, wait: u64, udid: Option<&str>) -> Result<(), String> {
     match mode {
         Mode::Clipboard => clipboard::capture_clipboard(path, wait),
-        Mode::Device => device::capture_device(path),
+        Mode::Device => device::capture_device(path, udid),
         Mode::Remote => remote::capture_remote(path, wait),
         Mode::Mirror => {
             let window = window::find_mirroring_window()?;
@@ -705,7 +714,7 @@ fn run(args: Args) -> Result<Outcome, Fail> {
             std::thread::sleep(std::time::Duration::from_secs_f64(interval));
         }
         let attempt = resolve_output(args.output.clone(), args.label.as_deref())
-            .and_then(|path| capture_once(mode, &path, args.wait).map(|()| path));
+            .and_then(|path| capture_once(mode, &path, args.wait, args.udid.as_deref()).map(|()| path));
         let path = match attempt {
             Ok(path) => path,
             Err(m) => {
@@ -752,6 +761,46 @@ fn run_setup(rest: &[String]) -> Result<bool, String> {
     setup::run(section, check_only, json_output)
 }
 
+/// List USB-connected devices. With `json`, usbmux's own JSON array passes
+/// through verbatim; text mode renders one line per device.
+fn run_devices(rest: &[String], json_output: bool) -> Result<(), Fail> {
+    for arg in rest {
+        if arg != "--json" {
+            return Err(Fail::usage(format!(
+                "Unknown argument for devices: {arg} (only --json applies)"
+            )));
+        }
+    }
+    let raw = device::list_devices_raw().map_err(|m| Fail::classify(Some("device"), m))?;
+    if json_output {
+        println!("{raw}");
+        return Ok(());
+    }
+    let objects = device::split_top_level_objects(&raw);
+    if objects.is_empty() {
+        return Err(Fail::classify(
+            Some("device"),
+            "No iPhone detected over USB. Plug the phone in with a cable and unlock it \
+             once to confirm Trust if prompted."
+                .to_string(),
+        ));
+    }
+    for obj in objects {
+        let field = |key: &str| {
+            device::extract_string_field(obj, key).unwrap_or_else(|| "?".to_string())
+        };
+        println!(
+            "{}\t{} ({}, iOS {}) {}",
+            field("Identifier"),
+            field("DeviceName"),
+            field("ProductType"),
+            field("ProductVersion"),
+            field("ConnectionType"),
+        );
+    }
+    Ok(())
+}
+
 fn run_config(rest: &[String]) -> Result<(), String> {
     match rest {
         [] => {
@@ -795,6 +844,18 @@ fn main() {
     // Even usage errors should come back as JSON when the caller asked for
     // it, so detect the flag before parsing can fail.
     let json_requested = argv.iter().any(|a| a == "--json");
+    if argv.first().map(String::as_str) == Some("devices") {
+        match run_devices(&argv[1..], json_requested) {
+            Ok(()) => return,
+            Err(fail) => {
+                eprintln!("error: {}", fail.message);
+                if json_requested {
+                    println!("{}", fail.to_json());
+                }
+                std::process::exit(1);
+            }
+        }
+    }
     let result = parse_args()
         .and_then(|args| validate(&args).map(|()| args))
         .map_err(Fail::usage)
@@ -947,6 +1008,19 @@ mod tests {
     fn validate_rejects_count_with_fixed_output_file() {
         assert!(parse(&["--count", "2", "-o", "/tmp/fixed.png"]).is_err());
         assert!(parse(&["--count", "2", "-o", "/tmp/somewhere/"]).is_ok());
+    }
+
+    #[test]
+    fn validate_udid_needs_device_or_auto() {
+        assert!(parse(&["--udid", "ABC"]).is_err());
+        assert!(parse(&["--clipboard", "--udid", "ABC"]).is_err());
+        assert!(parse(&["--remote", "--udid", "ABC"]).is_err());
+        assert!(parse(&["--udid"]).is_err());
+        assert_eq!(
+            parse(&["--device", "--udid", "ABC"]).unwrap().udid.as_deref(),
+            Some("ABC")
+        );
+        assert!(parse(&["--auto", "--udid", "ABC"]).is_ok());
     }
 
     #[test]

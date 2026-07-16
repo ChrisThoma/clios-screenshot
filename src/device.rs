@@ -91,14 +91,19 @@ pub(crate) fn usb_device_connected(tool: &Path) -> bool {
 }
 
 /// Capture a native-resolution screenshot from the USB-connected device.
-pub fn capture_device(path: &Path) -> Result<(), String> {
+/// `udid` targets a specific device when several are plugged in.
+pub fn capture_device(path: &Path, udid: Option<&str>) -> Result<(), String> {
     let tool = find_pymobiledevice3()?;
     // Write to a fresh temp file and rename on success; validating the
     // final destination directly would let a pre-existing file at `path`
     // pass as a new capture if the tool exits 0 without writing.
     let temp_path = crate::capture::temp_path_for(path);
-    let output = Command::new(&tool)
-        .args(["developer", "dvt", "screenshot"])
+    let mut command = Command::new(&tool);
+    command.args(["developer", "dvt", "screenshot"]);
+    if let Some(udid) = udid {
+        command.args(["--udid", udid]);
+    }
+    let output = command
         .arg(&temp_path)
         .output()
         .map_err(|e| format!("Failed to run {}: {e}", tool.display()))?;
@@ -119,4 +124,140 @@ pub fn capture_device(path: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp_path);
         format!("Cannot move captured image to {}: {e}", path.display())
     })
+}
+
+/// The raw JSON array `pymobiledevice3 usbmux list` prints. Passed through
+/// verbatim for `devices --json`; the extractors below only serve the
+/// human-readable rendering.
+pub fn list_devices_raw() -> Result<String, String> {
+    let tool = find_pymobiledevice3()
+        .map_err(|_| format!("pymobiledevice3 not found; `devices` needs it. {INSTALL_HINT}"))?;
+    let output = Command::new(&tool)
+        .args(["usbmux", "list"])
+        .output()
+        .map_err(|e| format!("Failed to run {}: {e}", tool.display()))?;
+    if !output.status.success() {
+        return Err(diagnose(&String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Split a JSON array of objects into the objects' source slices. Depth
+/// counting is string-aware, so braces inside quoted values don't confuse
+/// it. Good enough for usbmux's flat lockdown-info objects.
+pub(crate) fn split_top_level_objects(json_array: &str) -> Vec<&str> {
+    let bytes = json_array.as_bytes();
+    let mut objects = Vec::new();
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if let Some(s) = start.take() {
+                        objects.push(&json_array[s..=i]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    objects
+}
+
+/// Pull `"key": "value"` out of a flat JSON object, unescaping the common
+/// sequences. Returns None for missing or non-string values.
+pub(crate) fn extract_string_field(obj: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let after_key = &obj[obj.find(&needle)? + needle.len()..];
+    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
+    let inner = after_colon.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = r#"[
+        {"Identifier": "00008120-AAA", "DeviceName": "Chris's \"work\" iPhone", "ProductType": "iPhone15,2", "ProductVersion": "18.5", "ConnectionType": "USB"},
+        {"Identifier": "00008120-BBB", "DeviceName": "Spare", "ProductType": "iPhone12,8", "ProductVersion": "17.0", "ConnectionType": "Network"}
+    ]"#;
+
+    #[test]
+    fn splits_objects_despite_quoted_braces() {
+        let tricky = r#"[{"DeviceName": "brace } inside"}, {"DeviceName": "two"}]"#;
+        assert_eq!(split_top_level_objects(tricky).len(), 2);
+    }
+
+    #[test]
+    fn splits_fixture_into_two_devices() {
+        let objects = split_top_level_objects(FIXTURE);
+        assert_eq!(objects.len(), 2);
+        assert!(objects[0].contains("00008120-AAA"));
+        assert!(objects[1].contains("00008120-BBB"));
+    }
+
+    #[test]
+    fn empty_array_has_no_objects() {
+        assert!(split_top_level_objects("[]").is_empty());
+        assert!(split_top_level_objects("").is_empty());
+    }
+
+    #[test]
+    fn extracts_fields_with_escapes() {
+        let objects = split_top_level_objects(FIXTURE);
+        assert_eq!(
+            extract_string_field(objects[0], "DeviceName").as_deref(),
+            Some("Chris's \"work\" iPhone")
+        );
+        assert_eq!(
+            extract_string_field(objects[0], "Identifier").as_deref(),
+            Some("00008120-AAA")
+        );
+        assert_eq!(extract_string_field(objects[0], "Missing"), None);
+        assert_eq!(
+            extract_string_field(objects[1], "ConnectionType").as_deref(),
+            Some("Network")
+        );
+    }
 }
