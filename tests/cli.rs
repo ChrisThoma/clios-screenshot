@@ -654,3 +654,102 @@ fn udid_outside_device_modes_is_a_usage_error() {
     assert_eq!(v.str("code"), "usage");
     assert!(v.str("message").contains("--udid only applies"));
 }
+
+// --- cross-feature combinations ---------------------------------------------
+
+#[test]
+fn all_capture_features_compose() {
+    let sb = Sandbox::new("combo-everything");
+    sb.install_pmd3_success_shim(1179, 2556, ONE_DEVICE);
+
+    let start = std::time::Instant::now();
+    let out = run(sb.cmd().args([
+        "--device", "--json", "--label", "Login Error!", "--delay", "0.2", "--count", "2",
+        "--interval", "0.2", "--udid", "UDID-1",
+    ]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(400),
+        "delay + interval must both elapse"
+    );
+
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    assert_eq!(v.str("mode"), "device");
+    assert_eq!(v.str("label"), "login-error");
+    assert_eq!(v.u64("count"), 2);
+    let captures = v.arr("captures");
+    assert_eq!(captures.len(), 2);
+    for c in captures {
+        let path = Path::new(c.str("path"));
+        assert!(path.is_file());
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("clios-screenshot-login-error-"), "label in: {name}");
+        assert_eq!(c.u64("width"), 1179);
+    }
+
+    let udid_calls = sb
+        .shim_calls()
+        .iter()
+        .filter(|c| c.contains("screenshot") && c.contains("--udid UDID-1"))
+        .count();
+    assert_eq!(udid_calls, 2, "udid reaches both captures");
+}
+
+#[test]
+fn labeled_batch_and_last_agree_in_configured_dir() {
+    let sb = Sandbox::new("combo-config-last");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+    let configured = sb.root.join("flow-shots");
+
+    let set = run(sb.cmd().env_remove("CLIOS_SCREENSHOT_DIR").args([
+        "config",
+        "dir",
+        configured.to_str().unwrap(),
+    ]));
+    assert!(set.status.success());
+
+    let burst = run(sb.cmd().env_remove("CLIOS_SCREENSHOT_DIR").args([
+        "--device", "--label", "flow", "--count", "2", "--interval", "0.1",
+    ]));
+    assert!(burst.status.success(), "stderr: {}", burst.stderr);
+    let last_line = burst.stdout.lines().last().unwrap().to_string();
+
+    let last = run(sb.cmd().env_remove("CLIOS_SCREENSHOT_DIR").args(["--last", "--json"]));
+    assert!(last.status.success(), "stderr: {}", last.stderr);
+    let v = must_parse(last.stdout.trim());
+    assert_eq!(v.str("path"), last_line, "--last picks the burst's final capture");
+    assert!(v.str("path").contains("flow-shots/"));
+}
+
+#[test]
+fn auto_composes_with_label_and_json() {
+    let sb = Sandbox::new("combo-auto-label");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--auto", "--json", "--label", "auto shot"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    assert_eq!(v.str("label"), "auto-shot");
+    assert!(!v.arr("attempts").is_empty());
+    let name = Path::new(v.str("path")).file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("clios-screenshot-auto-shot-"));
+}
+
+#[test]
+fn output_dir_flag_composes_with_count_and_json() {
+    let sb = Sandbox::new("combo-outdir");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+    let dir = sb.root.join("burst-out");
+
+    let mut cmd = sb.cmd();
+    cmd.args(["--device", "--count", "2", "--interval", "0.1", "--json", "-o"]);
+    cmd.arg(format!("{}/", dir.display()));
+    let out = run(&mut cmd);
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let v = must_parse(out.stdout.trim());
+    for c in v.arr("captures") {
+        assert!(c.str("path").contains("burst-out/"), "capture in -o dir: {}", c.str("path"));
+    }
+}

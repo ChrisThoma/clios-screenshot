@@ -29,11 +29,14 @@ clios-screenshot: screenshot your iPhone from the Mac terminal
 
 USAGE
   clios-screenshot [MODE] [OPTIONS]
-  clios-screenshot setup [SECTION] [--check]
+  clios-screenshot setup [SECTION] [--check] [--json]
+  clios-screenshot devices [--json]
   clios-screenshot config [dir <path>]
 
 MODES
   (default)       Capture the iPhone Mirroring window. Phone locked nearby.
+  --auto          Try mirror, then USB device, then remote — first ready
+                  mode wins. Clipboard is never picked automatically.
   --clipboard     Save the image on the Mac clipboard. Pair with an on-phone
                   screenshot + Copy; arrives via Universal Clipboard.
   --device        Capture over USB via pymobiledevice3. Works while the
@@ -43,6 +46,12 @@ MODES
 
 OPTIONS
   -o, --output <PATH>   Save to PATH, or into it if it is a directory
+      --json            Report success/failure as one JSON object on stdout
+      --label <NAME>    Slug in the filename (e.g. login-error); in --json too
+      --delay <SECS>    Sleep before capturing (let the UI settle)
+      --count <N>       Capture N times (mirror/device only)
+      --interval <SECS> Pause between --count captures (default 1)
+      --udid <UDID>     Target a specific USB device (see: devices)
       --wait <SECS>     --clipboard/--remote: wait for the image to arrive
       --last            Print the newest saved screenshot; capture nothing
   -h, --help            Show this help
@@ -53,6 +62,11 @@ SETUP
                         every mode (sections: mirror clipboard device remote)
   setup --check         Report status only; exit 1 if the default mode is
                         unusable. Never prompts, never changes anything.
+                        Add --json for a machine-readable per-mode report.
+
+DEVICES
+  devices               List USB-connected iPhones (UDID, name, model, iOS)
+  devices --json        pymobiledevice3's usbmux JSON, passed through
 
 CONFIG
   config dir <path>     Set a permanent default screenshot directory
@@ -65,7 +79,8 @@ ENVIRONMENT
   CLIOS_SCREENSHOT_DIR                Overrides the configured directory
   CLIOS_SCREENSHOT_TRIGGER_SHORTCUT   Shortcut --remote runs ('clios trigger')
 
-The saved image's absolute path is always the last line on stdout:
+The saved image's absolute path is always the last line on stdout
+(--count prints one path per line as each capture lands):
   open \"$(clios-screenshot)\"
 
 Full guide: https://github.com/christhoma/clios-screenshot";

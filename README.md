@@ -36,6 +36,9 @@ nothing. Run it first if you just want to see where you stand.
 | `--device` | any | 0 | USB | native |
 | `--remote` | any | 0 | no | native |
 
+`--auto` chains the hands-free ones: mirror → device → remote, first ready
+mode wins ([details below](#--auto-first-ready-mode-wins)).
+
 ### Default: mirror capture
 
 ```console
@@ -104,17 +107,100 @@ shortcuts sync to the phone through your Shortcuts library.
    When Run OFF** (otherwise a "Running your automation" banner appears in
    every capture) → on the next screen pick the existing **clios shot**.
 
+### `--auto`: first ready mode wins
+
+```console
+$ clios-screenshot --auto
+```
+
+Probes and tries mirror → USB device → remote, skipping modes that aren't
+ready (no Screen Recording permission, no mirroring window on screen, no
+`pymobiledevice3`, no USB device, no trigger shortcut) and falling through
+ones that fail. Clipboard is never picked automatically — it needs you on
+the phone. Each decision is narrated on stderr, and `--json` reports the
+whole story in an `attempts` array. With `--count`, the remote leg is
+excluded (it can't repeat hands-free).
+
 ## Reference
 
 ```
 clios-screenshot [MODE] [OPTIONS]
-clios-screenshot setup [mirror|clipboard|device|remote] [--check]
+clios-screenshot setup [mirror|clipboard|device|remote] [--check] [--json]
+clios-screenshot devices [--json]
 clios-screenshot config [dir <path>]
 
+MODES: (default: mirror)  --auto  --clipboard  --device  --remote
+
 -o, --output <PATH>   Save to PATH, or into it if it's a directory
+    --json            Report success/failure as one JSON object on stdout
+    --label <NAME>    Slug in the filename (e.g. login-error); in --json too
+    --delay <SECS>    Sleep before capturing (let the UI settle)
+    --count <N>       Capture N times (mirror/device only)
+    --interval <SECS> Pause between --count captures (default 1)
+    --udid <UDID>     Target a specific USB device (see: devices)
     --wait <SECS>     --clipboard/--remote: wait for the image to arrive
     --last            Print the newest saved screenshot; capture nothing
 ```
+
+Plain output contract: on success the saved PNG's absolute path is the last
+line on stdout (`--count` streams one path per line as each capture lands);
+everything else goes to stderr; exit code 0/1.
+
+### Scripting and agents: `--json`
+
+Every command takes `--json` and prints exactly one JSON object on stdout
+(the `devices` list is usbmux's own array). Success:
+
+```json
+{"ok":true,"mode":"device","label":"login-error",
+ "path":"/Users/you/shots/clios-screenshot-login-error-20260716-140705-123-000000001-0.png",
+ "width":1179,"height":2556,"bytes":482133,
+ "created_at":"2026-07-16T18:07:05Z","duration_ms":412}
+```
+
+`--count` replaces the flat file fields with `"count"` and a `"captures"`
+array of the same per-file objects; `--auto` adds an `"attempts"` array
+(`{"mode","outcome":"ok|skipped|failed","detail"}`). Width/height are read
+from the PNG header — check them to catch blank or wrong-screen grabs.
+
+Failures (exit 1) are structured too, and still echo `error: ...` on stderr:
+
+```json
+{"ok":false,"code":"timeout","message":"No new clipboard image appeared within 30s...",
+ "hint":"retry with a longer --wait, or check Handoff on both devices","retryable":true}
+```
+
+| `code` | Meaning | Retryable |
+| --- | --- | --- |
+| `usage` | Bad flags or flag combination | no |
+| `permission` | Screen Recording permission missing | no |
+| `no_window` | Mirroring window missing/minimized/unpaired | yes |
+| `no_device` | No trusted iPhone on USB (or Developer Mode off) | no |
+| `tool_missing` | pymobiledevice3 not installed | no |
+| `tunnel_required` | iOS 17+ needs `sudo pymobiledevice3 remote tunneld` | no |
+| `shortcut_missing` | `--remote` trigger shortcut absent | no |
+| `timeout` | Waited-for image never arrived | yes |
+| `no_clipboard_image` | `--clipboard` with nothing to save | yes |
+| `no_screenshots` | `--last` found nothing | no |
+| `capture_failed` | The capture tool itself failed | yes |
+| `io` | Couldn't write/move the file | no |
+| `unknown` | Anything else | no |
+
+A mid-`--count` failure includes the completed `"captures"`; a failed
+`--auto` includes its `"attempts"`.
+
+`setup --check --json` reports per-mode readiness for choosing a mode before
+capturing:
+
+```json
+{"ok":true,"healthy":true,"modes":[
+  {"mode":"mirror","ready":true,"checks":[
+    {"name":"screen_recording_permission","ok":true,"detail":""},
+    {"name":"mirroring_paired","ok":true,"detail":""}],"notes":[]},
+  ...]}
+```
+
+`healthy` mirrors the exit code and refers to the default (mirror) mode.
 
 ### Where screenshots go
 
