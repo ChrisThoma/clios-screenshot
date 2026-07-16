@@ -171,12 +171,20 @@ fn setup_clipboard(wizard: bool) -> Result<(), String> {
     println!("     usage: take a screenshot on the phone, tap the thumbnail, tap Copy,");
     println!("     then run: clios-screenshot --clipboard   (or --wait 30 to run it first)");
     if wizard && confirm("  Test it now? You'll copy a screenshot on your phone") {
-        println!(
-            "  On the phone: screenshot (side buttons) > tap thumbnail > Copy. Waiting 45s..."
-        );
-        match test_capture(&["--clipboard", "--wait", "45"]) {
-            Ok(_) => status(true, "live clipboard capture", ""),
+        // Baseline in-process BEFORE telling the user to copy; a child
+        // process would baseline after the instructions, so a promptly
+        // copied screenshot would be mistaken for pre-existing content.
+        match crate::clipboard::read_clipboard_png() {
             Err(e) => status(false, "live clipboard capture", &e),
+            Ok(baseline) => {
+                println!(
+                    "  On the phone: screenshot (side buttons) > tap thumbnail > Copy. Waiting 45s..."
+                );
+                match crate::clipboard::wait_for_new_image(&baseline, 45) {
+                    Ok(_) => status(true, "live clipboard capture", ""),
+                    Err(e) => status(false, "live clipboard capture", &e),
+                }
+            }
         }
     }
     Ok(())
