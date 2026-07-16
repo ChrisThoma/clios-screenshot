@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static FILENAME_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const USAGE: &str = "\
-clios-screenshot — screenshot your iPhone from the Mac terminal
+clios-screenshot: screenshot your iPhone from the Mac terminal
 
 USAGE
   clios-screenshot [MODE] [OPTIONS]

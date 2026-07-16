@@ -10,13 +10,14 @@ const DEFAULT_TRIGGER_SHORTCUT: &str = "clios trigger";
 const DEFAULT_WAIT_SECS: u64 = 30;
 
 const SETUP_HINT: &str = "\
-One-time setup for --remote:
-  On the Mac (Shortcuts app): create a shortcut named 'clios trigger' with the
-  single action 'Set Focus' turning ON a dedicated 'Clios' Focus.
-  On the iPhone (Shortcuts app > Automation): 'When Clios Focus turns on' ->
-  run immediately, actions: Take Screenshot -> Copy to Clipboard -> Set Focus
-  (turn Clios OFF).
-  Focus must have 'Share Across Devices' enabled (Settings > Focus).";
+One-time setup for --remote (or run `clios-screenshot setup remote` to be guided):
+  1. Create a 'Clios' Focus (Settings > Focus > '+' > Custom) and enable
+     'Share Across Devices'.
+  2. Mac shortcut 'clios trigger': one action, Set Focus > Clios On.
+  3. Shortcut 'clios shot': Set Focus > Clios Off, Wait 1s, Take Screenshot,
+     Copy to Clipboard. Create it on either device; the Shortcuts library syncs.
+  4. iPhone automation: When Clios turns On > Run Immediately (with 'Notify
+     When Run' OFF) > run 'clios shot'.";
 
 pub(crate) fn trigger_shortcut_name() -> String {
     std::env::var("CLIOS_SCREENSHOT_TRIGGER_SHORTCUT")

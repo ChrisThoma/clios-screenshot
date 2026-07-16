@@ -40,7 +40,7 @@ pub fn capture_window(window_id: u32, path: &Path) -> Result<(), String> {
             let _ = std::fs::remove_file(&temp_path);
             return Err(
                 "screencapture reported success but produced no image. This usually means \
-             this terminal lacks Screen Recording permission — grant it in System \
+             this terminal lacks Screen Recording permission. Grant it in System \
              Settings > Privacy & Security > Screen & System Audio Recording, then rerun."
                     .to_string(),
             );

@@ -126,7 +126,7 @@ pub fn preflight_warnings(window: &WindowInfo) -> Vec<String> {
                 .to_string(),
         ),
         Some(name) if name.starts_with("Welcome to") => warnings.push(format!(
-            "{MIRRORING_APP} is still on its setup screen — the capture will show the \
+            "{MIRRORING_APP} is still on its setup screen, so the capture will show the \
              setup dialog, not your phone. Finish setup in the app first."
         )),
         _ => {}

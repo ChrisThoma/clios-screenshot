@@ -26,7 +26,7 @@ pub(crate) fn find_pymobiledevice3() -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "pymobiledevice3 not found — --device needs it. {INSTALL_HINT}"
+        "pymobiledevice3 not found; --device needs it. {INSTALL_HINT}"
     ))
 }
 

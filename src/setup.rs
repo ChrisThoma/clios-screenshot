@@ -11,11 +11,20 @@ const FOCUS_STEPS: &str = r#"    1. On the iPhone or the Mac: Settings > Focus >
     2. Settings > Focus > enable 'Share Across Devices' (syncs it to the other device)."#;
 
 const AUTOMATION_STEPS: &str = r#"    On the iPhone, in the Shortcuts app > Automation tab > '+':
-    1. Trigger: 'When Clios turns On' (under Focus); pick 'Run Immediately'.
-    2. Actions, in order:
+    1. Trigger: 'When Clios turns On' (under Focus); pick 'Run Immediately'
+       and turn OFF 'Notify When Run' (otherwise a banner lands in every
+       screenshot).
+    2. On the next screen, choose the existing 'clios shot' shortcut
+       (your Shortcuts library syncs from the Mac; give it a minute)."#;
+
+/// Name of the shortcut the phone automation runs. Not configurable: it only
+/// appears inside the user's Shortcuts library and the automation.
+const SHOT_SHORTCUT: &str = "clios shot";
+
+const SHOT_STEPS: &str = r#"         Set Focus: turn Clios Off   (first, so no Focus pill in the shot)
+         Wait 1 second
          Take Screenshot
-         Copy to Clipboard
-         Set Focus: turn Clios Off"#;
+         Copy to Clipboard"#;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Section {
@@ -43,7 +52,7 @@ fn interactive() -> bool {
 
 /// Print `message`, wait for Enter. Only called when interactive.
 fn pause(message: &str) {
-    print!("{message} — press Enter when done... ");
+    print!("{message}, then press Enter...  ");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let _ = std::io::stdin().lock().read_line(&mut line);
@@ -63,7 +72,7 @@ fn status(ok: bool, label: &str, detail: &str) {
     if detail.is_empty() {
         println!("  {mark} {label}");
     } else {
-        println!("  {mark} {label} — {detail}");
+        println!("  {mark} {label}: {detail}");
     }
 }
 
@@ -100,7 +109,7 @@ pub fn run(section: Option<Section>, check_only: bool) -> Result<bool, String> {
 fn setup_mirror(wizard: bool) -> Result<bool, String> {
     let mut permission = window::screen_recording_permission();
     if !permission && wizard {
-        println!("  Screen Recording permission is missing. Opening System Settings —");
+        println!("  Screen Recording permission is missing. Opening System Settings;");
         println!("  add your terminal under 'Screen & System Audio Recording'.");
         let _ = Command::new("/usr/bin/open")
             .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
@@ -237,46 +246,79 @@ fn setup_device(wizard: bool) -> Result<(), String> {
 }
 
 fn setup_remote(wizard: bool) -> Result<(), String> {
-    let name = remote::trigger_shortcut_name();
-    let mut have_shortcut = remote::shortcut_exists(&name)?;
+    let trigger = remote::trigger_shortcut_name();
+    let mut have_trigger = remote::shortcut_exists(&trigger)?;
+    let mut have_shot = remote::shortcut_exists(SHOT_SHORTCUT)?;
 
-    println!("  One-time pieces (Apple provides no API for the last two):");
-    if !have_shortcut && wizard {
-        // The Focus must exist BEFORE the shortcut is edited: the Set Focus
+    println!("  One-time pieces (only the Focus and the automation lack an API):");
+    if wizard && (!have_trigger || !have_shot) {
+        // The Focus must exist BEFORE the shortcuts are edited: the Set Focus
         // action's picker only lists modes that already exist, so doing it
         // in the other order shows a puzzling DND-only menu.
-        println!("  First, the Focus itself — the shortcut's Focus picker only lists");
+        println!("  First, the Focus itself, because the shortcuts' Focus picker only lists");
         println!("  modes that already exist:");
         println!("{FOCUS_STEPS}");
         pause("Create the Clios Focus (and enable Share Across Devices)");
-        match generate_trigger_shortcut(&name) {
+    }
+    if !have_trigger && wizard {
+        match generate_shortcut(&trigger, TRIGGER_PLIST) {
             Ok(path) => {
-                println!("  Opening a ready-made '{name}' shortcut. In the dialog:");
-                println!("  click 'Add Shortcut', then open it and change the action's Focus");
+                println!("  Opening a ready-made '{trigger}' shortcut (runs on the Mac).");
+                println!("  Click 'Add Shortcut', then open it and change the action's Focus");
                 println!("  from 'Do Not Disturb' to 'Clios', turning it ON.");
                 let _ = Command::new("/usr/bin/open").arg(&path).status();
                 pause("Add the shortcut and point it at the Clios Focus");
-                have_shortcut = remote::shortcut_exists(&name)?;
+                have_trigger = remote::shortcut_exists(&trigger)?;
             }
             Err(e) => {
-                eprintln!("  (couldn't generate the shortcut automatically: {e})");
-                println!("  Create it manually — Mac Shortcuts app, new shortcut named '{name}',");
+                eprintln!("  (couldn't generate '{trigger}' automatically: {e})");
+                println!(
+                    "  Create it manually: Mac Shortcuts app, new shortcut named '{trigger}',"
+                );
                 println!("  single action: Set Focus > turn Clios On.");
-                println!("{FOCUS_STEPS}");
-                if wizard {
-                    pause("Create the Focus and the shortcut");
-                    have_shortcut = remote::shortcut_exists(&name)?;
-                }
+                pause("Create the shortcut");
+                have_trigger = remote::shortcut_exists(&trigger)?;
             }
         }
     }
     status(
-        have_shortcut,
-        &format!("Mac trigger shortcut '{name}'"),
-        if have_shortcut {
+        have_trigger,
+        &format!("Mac trigger shortcut '{trigger}'"),
+        if have_trigger {
             ""
         } else {
             "Shortcuts app: one action, Set Focus > Clios On (run setup to auto-generate)"
+        },
+    );
+
+    if !have_shot && wizard {
+        match generate_shortcut(SHOT_SHORTCUT, SHOT_PLIST) {
+            Ok(path) => {
+                println!("  Opening a ready-made '{SHOT_SHORTCUT}' shortcut (the phone runs this;");
+                println!("  Shortcuts syncs your library to the iPhone automatically).");
+                println!("  Click 'Add Shortcut', then open it and set the FIRST action's Focus");
+                println!("  from 'Do Not Disturb' to 'Clios', turned OFF.");
+                let _ = Command::new("/usr/bin/open").arg(&path).status();
+                pause("Add the shortcut and point its Set Focus action at Clios");
+                have_shot = remote::shortcut_exists(SHOT_SHORTCUT)?;
+            }
+            Err(e) => {
+                eprintln!("  (couldn't generate '{SHOT_SHORTCUT}' automatically: {e})");
+                println!("  Create it manually on either device: new shortcut named");
+                println!("  '{SHOT_SHORTCUT}' with actions, in order:");
+                println!("{SHOT_STEPS}");
+                pause("Create the shortcut");
+                have_shot = remote::shortcut_exists(SHOT_SHORTCUT)?;
+            }
+        }
+    }
+    status(
+        have_shot,
+        &format!("capture shortcut '{SHOT_SHORTCUT}' (runs on the phone)"),
+        if have_shot {
+            ""
+        } else {
+            "actions: Set Focus Clios Off > Wait 1s > Take Screenshot > Copy to Clipboard (run setup to auto-generate)"
         },
     );
 
@@ -284,8 +326,12 @@ fn setup_remote(wizard: bool) -> Result<(), String> {
     println!("{FOCUS_STEPS}");
     println!("  ✎ Phone automation (can't be verified from here):");
     println!("{AUTOMATION_STEPS}");
+    if wizard && (have_shot || have_trigger) {
+        pause("Set up the phone automation (check the iPhone's Shortcuts app)");
+    }
 
-    if have_shortcut
+    if have_trigger
+        && have_shot
         && wizard
         && confirm("  Test the full remote round trip now? (phone can stay in your pocket)")
     {
@@ -344,12 +390,98 @@ const TRIGGER_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-/// Write and sign the trigger shortcut; returns the signed file's path.
-fn generate_trigger_shortcut(name: &str) -> Result<PathBuf, String> {
+/// The shortcut the phone automation runs. Order matters: the Focus is
+/// dropped FIRST (plus a 1s wait) so the Focus pill in the status bar and
+/// any banner have cleared before the screenshot is taken. The screenshot
+/// is wired into the clipboard action explicitly (UUID reference) so the
+/// chain survives import. As with the trigger, the Set Focus action
+/// defaults to Do Not Disturb and the user re-points it at Clios once —
+/// custom Focus identifiers can't be pre-baked.
+const SHOT_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>WFWorkflowActions</key>
+	<array>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.dnd.set</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>Enabled</key>
+				<integer>0</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.delay</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFDelayTime</key>
+				<integer>1</integer>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.takescreenshot</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>UUID</key>
+				<string>C1105E73-0000-4000-8000-000000000001</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>WFWorkflowActionIdentifier</key>
+			<string>is.workflow.actions.setclipboard</string>
+			<key>WFWorkflowActionParameters</key>
+			<dict>
+				<key>WFInput</key>
+				<dict>
+					<key>Value</key>
+					<dict>
+						<key>OutputName</key>
+						<string>Screenshot</string>
+						<key>OutputUUID</key>
+						<string>C1105E73-0000-4000-8000-000000000001</string>
+						<key>Type</key>
+						<string>ActionOutput</string>
+					</dict>
+					<key>WFSerializationType</key>
+					<string>WFTextTokenAttachment</string>
+				</dict>
+			</dict>
+		</dict>
+	</array>
+	<key>WFWorkflowClientVersion</key>
+	<string>1230.3</string>
+	<key>WFWorkflowIcon</key>
+	<dict>
+		<key>WFWorkflowIconGlyphNumber</key>
+		<integer>59770</integer>
+		<key>WFWorkflowIconStartColor</key>
+		<integer>2071128575</integer>
+	</dict>
+	<key>WFWorkflowImportQuestions</key>
+	<array/>
+	<key>WFWorkflowInputContentItemClasses</key>
+	<array/>
+	<key>WFWorkflowMinimumClientVersion</key>
+	<integer>900</integer>
+	<key>WFWorkflowMinimumClientVersionString</key>
+	<string>900</string>
+	<key>WFWorkflowTypes</key>
+	<array/>
+</dict>
+</plist>
+"#;
+
+/// Write and sign a shortcut; returns the signed file's path. The file name
+/// becomes the shortcut's name on import.
+fn generate_shortcut(name: &str, plist: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir();
     let unsigned = dir.join(format!("{name}-unsigned-{}.shortcut", std::process::id()));
     let signed = dir.join(format!("{name}.shortcut"));
-    std::fs::write(&unsigned, TRIGGER_PLIST).map_err(|e| e.to_string())?;
+    std::fs::write(&unsigned, plist).map_err(|e| e.to_string())?;
     let output = Command::new("/usr/bin/shortcuts")
         .args(["sign", "--mode", "anyone", "-i"])
         .arg(&unsigned)
