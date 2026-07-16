@@ -552,9 +552,11 @@ fn run(args: Args) -> Result<Outcome, Fail> {
 fn run_setup(rest: &[String]) -> Result<bool, String> {
     let mut section = None;
     let mut check_only = false;
+    let mut json_output = false;
     for arg in rest {
         match arg.as_str() {
             "--check" => check_only = true,
+            "--json" => json_output = true,
             other => {
                 section = Some(setup::Section::parse(other).ok_or(format!(
                     "Unknown setup section: {other} (expected mirror, clipboard, device, or remote)"
@@ -562,7 +564,10 @@ fn run_setup(rest: &[String]) -> Result<bool, String> {
             }
         }
     }
-    setup::run(section, check_only)
+    if json_output && !check_only {
+        return Err("--json requires --check (interactive setup has no JSON form)".to_string());
+    }
+    setup::run(section, check_only, json_output)
 }
 
 fn run_config(rest: &[String]) -> Result<(), String> {
@@ -597,6 +602,9 @@ fn main() {
             Ok(false) => std::process::exit(1),
             Err(message) => {
                 eprintln!("error: {message}");
+                if argv.iter().any(|a| a == "--json") {
+                    println!("{}", Fail::usage(message).to_json());
+                }
                 std::process::exit(1);
             }
         }

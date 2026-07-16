@@ -2,7 +2,7 @@
 //! capture modes. Interactive in a terminal; in scripts (no TTY) it reports
 //! status and prints fixes without prompting or changing anything.
 
-use crate::{device, remote, window};
+use crate::{device, json, remote, window};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::Command;
@@ -44,6 +44,216 @@ impl Section {
             _ => None,
         }
     }
+
+    const ALL: [Section; 4] = [
+        Section::Mirror,
+        Section::Clipboard,
+        Section::Device,
+        Section::Remote,
+    ];
+}
+
+/// One verifiable fact about a mode's readiness. `name` is the stable JSON
+/// identifier; `label` is the human line check mode has always printed.
+struct Check {
+    name: &'static str,
+    label: String,
+    ok: bool,
+    detail: String,
+}
+
+impl Check {
+    fn new(name: &'static str, label: impl Into<String>, ok: bool, detail: &str) -> Check {
+        Check {
+            name,
+            label: label.into(),
+            ok,
+            detail: if ok { String::new() } else { detail.to_string() },
+        }
+    }
+}
+
+struct ModeReport {
+    mode: &'static str,
+    header: &'static str,
+    ready: bool,
+    checks: Vec<Check>,
+    /// Free-form guidance printed under the checks (and listed in JSON);
+    /// covers what can't be verified from the Mac.
+    notes: Vec<String>,
+}
+
+fn check_mirror() -> ModeReport {
+    let permission = window::screen_recording_permission();
+    let win = window::find_onscreen();
+    let (paired, detail) = match &win {
+        Some(w) if w.name.as_deref().map(|n| n.starts_with("Welcome to")) == Some(true) => (
+            false,
+            "iPhone Mirroring is on its first-run wizard; finish pairing in the app",
+        ),
+        Some(_) => (true, ""),
+        None => (
+            false,
+            "iPhone Mirroring is not running (it auto-launches on capture; run `clios-screenshot` once to pair)",
+        ),
+    };
+    ModeReport {
+        mode: "mirror",
+        header: "mirror (default mode: captures the iPhone Mirroring window)",
+        ready: permission && paired,
+        checks: vec![
+            Check::new(
+                "screen_recording_permission",
+                "Screen Recording permission",
+                permission,
+                "grant it: System Settings > Privacy & Security > Screen & System Audio Recording",
+            ),
+            Check::new("mirroring_paired", "iPhone Mirroring paired", paired, detail),
+        ],
+        notes: Vec::new(),
+    }
+}
+
+fn check_clipboard() -> ModeReport {
+    ModeReport {
+        mode: "clipboard",
+        header: "clipboard (--clipboard: phone screenshot arrives via Universal Clipboard)",
+        ready: true,
+        checks: vec![Check {
+            name: "universal_clipboard",
+            label: "no installation needed".to_string(),
+            ok: true,
+            detail: "requires Handoff on both devices (System Settings > General > AirDrop & Handoff)"
+                .to_string(),
+        }],
+        notes: vec![
+            "     usage: take a screenshot on the phone, tap the thumbnail, tap Copy,".to_string(),
+            "     then run: clios-screenshot --clipboard   (or --wait 30 to run it first)"
+                .to_string(),
+        ],
+    }
+}
+
+fn check_device() -> ModeReport {
+    let tool = device::find_pymobiledevice3();
+    let mut checks = vec![Check::new(
+        "pymobiledevice3",
+        "pymobiledevice3",
+        tool.is_ok(),
+        "install: brew install pipx && pipx install pymobiledevice3",
+    )];
+    let mut ready = false;
+    if let Ok(tool) = &tool {
+        let connected = device::usb_device_connected(tool);
+        checks.push(Check::new(
+            "iphone_on_usb",
+            "iPhone on USB",
+            connected,
+            "plug in a cable; tap Trust on the phone if prompted",
+        ));
+        ready = connected;
+    }
+    ModeReport {
+        mode: "device",
+        header: "device (--device: zero-tap capture over USB, works while phone is in use)",
+        ready,
+        checks,
+        notes: vec![
+            "     on iOS 17+ a tunnel must be running: sudo pymobiledevice3 remote tunneld"
+                .to_string(),
+        ],
+    }
+}
+
+fn check_remote() -> ModeReport {
+    let trigger = remote::trigger_shortcut_name();
+    // A shortcuts CLI failure shouldn't abort the whole report; surface it
+    // as the check's detail instead.
+    let (have_trigger, trigger_detail) = match remote::shortcut_exists(&trigger) {
+        Ok(true) => (true, String::new()),
+        Ok(false) => (
+            false,
+            "Shortcuts app: one action, Set Focus > Clios On (run setup to auto-generate)"
+                .to_string(),
+        ),
+        Err(e) => (false, e),
+    };
+    let (have_shot, shot_detail) = match remote::shortcut_exists(SHOT_SHORTCUT) {
+        Ok(true) => (true, String::new()),
+        Ok(false) => (
+            false,
+            "actions: Set Focus Clios Off > Wait 2s > Take Screenshot > Copy to Clipboard (run setup to auto-generate)"
+                .to_string(),
+        ),
+        Err(e) => (false, e),
+    };
+    ModeReport {
+        mode: "remote",
+        header: "remote (--remote: zero-tap wireless capture via a Focus automation)",
+        ready: have_trigger && have_shot,
+        checks: vec![
+            Check {
+                name: "trigger_shortcut",
+                label: format!("Mac trigger shortcut '{trigger}'"),
+                ok: have_trigger,
+                detail: trigger_detail,
+            },
+            Check {
+                name: "shot_shortcut",
+                label: format!("capture shortcut '{SHOT_SHORTCUT}' (runs on the phone)"),
+                ok: have_shot,
+                detail: shot_detail,
+            },
+        ],
+        notes: vec![
+            format!("  ✎ Clios Focus with Share Across Devices (can't be verified from here):\n{FOCUS_STEPS}"),
+            format!("  ✎ Phone automation (can't be verified from here):\n{AUTOMATION_STEPS}"),
+        ],
+    }
+}
+
+fn check_for(section: Section) -> ModeReport {
+    match section {
+        Section::Mirror => check_mirror(),
+        Section::Clipboard => check_clipboard(),
+        Section::Device => check_device(),
+        Section::Remote => check_remote(),
+    }
+}
+
+fn render_report_text(report: &ModeReport, first: bool) {
+    if !first {
+        println!();
+    }
+    println!("{}", report.header);
+    for check in &report.checks {
+        status(check.ok, &check.label, &check.detail);
+    }
+    for note in &report.notes {
+        println!("{note}");
+    }
+}
+
+fn report_to_json(report: &ModeReport) -> String {
+    let checks = json::array(report.checks.iter().map(|c| {
+        json::Obj::new()
+            .str("name", c.name)
+            .bool("ok", c.ok)
+            .str("detail", &c.detail)
+            .finish()
+    }));
+    let notes = json::array(
+        report
+            .notes
+            .iter()
+            .map(|n| format!("\"{}\"", json::escape(n))),
+    );
+    json::Obj::new()
+        .str("mode", report.mode)
+        .bool("ready", report.ready)
+        .raw("checks", &checks)
+        .raw("notes", &notes)
+        .finish()
 }
 
 fn interactive() -> bool {
@@ -76,12 +286,42 @@ fn status(ok: bool, label: &str, detail: &str) {
     }
 }
 
-/// Entry point. `check_only` prints status without prompting or mutating.
-/// Returns Ok(healthy) where healthy refers to the default (mirror) mode.
-pub fn run(section: Option<Section>, check_only: bool) -> Result<bool, String> {
+/// Entry point. `check_only` reports status without prompting or mutating,
+/// as text or (with `json`) one machine-readable object. Returns Ok(healthy)
+/// where healthy refers to the default (mirror) mode.
+pub fn run(section: Option<Section>, check_only: bool, json_output: bool) -> Result<bool, String> {
     let wizard = !check_only && interactive();
     if !check_only && !wizard {
         eprintln!("note: no terminal detected, running in check mode (no prompts, no changes)");
+    }
+
+    if !wizard {
+        let selected: Vec<Section> = Section::ALL
+            .into_iter()
+            .filter(|s| section.is_none() || section == Some(*s))
+            .collect();
+        let reports: Vec<ModeReport> = selected.iter().map(|s| check_for(*s)).collect();
+        let healthy = reports
+            .iter()
+            .find(|r| r.mode == "mirror")
+            .map(|r| r.ready)
+            .unwrap_or(true);
+        if json_output {
+            let modes = json::array(reports.iter().map(report_to_json));
+            println!(
+                "{}",
+                json::Obj::new()
+                    .bool("ok", true)
+                    .bool("healthy", healthy)
+                    .raw("modes", &modes)
+                    .finish()
+            );
+        } else {
+            for (i, report) in reports.iter().enumerate() {
+                render_report_text(report, i == 0);
+            }
+        }
+        return Ok(healthy);
     }
 
     let run_section = |s: Section| section.is_none() || section == Some(s);
@@ -89,19 +329,19 @@ pub fn run(section: Option<Section>, check_only: bool) -> Result<bool, String> {
 
     if run_section(Section::Mirror) {
         println!("mirror (default mode: captures the iPhone Mirroring window)");
-        mirror_ok = setup_mirror(wizard)?;
+        mirror_ok = setup_mirror(true)?;
     }
     if run_section(Section::Clipboard) {
         println!("\nclipboard (--clipboard: phone screenshot arrives via Universal Clipboard)");
-        setup_clipboard(wizard)?;
+        setup_clipboard(true)?;
     }
     if run_section(Section::Device) {
         println!("\ndevice (--device: zero-tap capture over USB, works while phone is in use)");
-        setup_device(wizard)?;
+        setup_device(true)?;
     }
     if run_section(Section::Remote) {
         println!("\nremote (--remote: zero-tap wireless capture via a Focus automation)");
-        setup_remote(wizard)?;
+        setup_remote(true)?;
     }
     Ok(mirror_ok)
 }
@@ -503,6 +743,52 @@ fn generate_shortcut(name: &str, plist: &str) -> Result<PathBuf, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     Ok(signed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_to_json_serializes_checks_and_notes() {
+        let report = ModeReport {
+            mode: "device",
+            header: "device (...)",
+            ready: false,
+            checks: vec![
+                Check::new("pymobiledevice3", "pymobiledevice3", true, "unused"),
+                Check::new("iphone_on_usb", "iPhone on USB", false, "plug \"it\" in"),
+            ],
+            notes: vec!["line one\nline two".to_string()],
+        };
+        assert_eq!(
+            report_to_json(&report),
+            r#"{"mode":"device","ready":false,"checks":[{"name":"pymobiledevice3","ok":true,"detail":""},{"name":"iphone_on_usb","ok":false,"detail":"plug \"it\" in"}],"notes":["line one\nline two"]}"#
+        );
+    }
+
+    #[test]
+    fn report_to_json_handles_empty_checks() {
+        let report = ModeReport {
+            mode: "clipboard",
+            header: "clipboard (...)",
+            ready: true,
+            checks: Vec::new(),
+            notes: Vec::new(),
+        };
+        assert_eq!(
+            report_to_json(&report),
+            r#"{"mode":"clipboard","ready":true,"checks":[],"notes":[]}"#
+        );
+    }
+
+    #[test]
+    fn check_new_clears_detail_when_ok() {
+        let check = Check::new("x", "X", true, "irrelevant");
+        assert!(check.detail.is_empty());
+        let check = Check::new("x", "X", false, "needed");
+        assert_eq!(check.detail, "needed");
+    }
 }
 
 /// Run this same binary with `args` plus a temp output path; delete the

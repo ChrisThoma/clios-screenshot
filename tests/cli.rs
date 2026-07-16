@@ -410,3 +410,78 @@ fn interval_without_count_is_a_usage_error() {
     assert!(!out.status.success());
     assert!(out.stderr.contains("--interval requires --count"));
 }
+
+// --- setup --check --json ---------------------------------------------------
+
+#[test]
+fn setup_check_json_reports_all_modes() {
+    let sb = Sandbox::new("check-json");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["setup", "--check", "--json"]));
+    let v = must_parse(out.stdout.trim());
+    assert!(v.bool("ok"));
+    let modes = v.arr("modes");
+    let names: Vec<&str> = modes.iter().map(|m| m.str("mode")).collect();
+    assert_eq!(names, ["mirror", "clipboard", "device", "remote"]);
+
+    // Exit code must agree with the reported health (mirror readiness is
+    // machine-dependent, so assert consistency rather than a fixed value).
+    assert_eq!(v.bool("healthy"), out.status.success());
+    let mirror = &modes[0];
+    assert_eq!(mirror.bool("ready"), v.bool("healthy"));
+    for check in mirror.arr("checks") {
+        assert!(check.get("name").is_some() && check.get("ok").is_some());
+    }
+
+    // The device shim answers usbmux list with one device -> fully ready.
+    let device = &modes[2];
+    assert!(device.bool("ready"), "shimmed device mode should be ready");
+    let checks = device.arr("checks");
+    assert_eq!(checks[0].str("name"), "pymobiledevice3");
+    assert!(checks[0].bool("ok"));
+    assert_eq!(checks[1].str("name"), "iphone_on_usb");
+    assert!(checks[1].bool("ok"));
+
+    let clipboard = &modes[1];
+    assert!(clipboard.bool("ready"), "clipboard mode needs no install");
+}
+
+#[test]
+fn setup_check_json_reports_missing_tool_with_detail() {
+    let sb = Sandbox::new("check-json-missing");
+    let out = run(sb.cmd().args(["setup", "device", "--check", "--json"]));
+    let v = must_parse(out.stdout.trim());
+    let modes = v.arr("modes");
+    assert_eq!(modes.len(), 1, "section arg limits the report");
+    let device = &modes[0];
+    assert!(!device.bool("ready"));
+    let checks = device.arr("checks");
+    assert_eq!(checks.len(), 1, "usb check is skipped without the tool");
+    assert!(!checks[0].bool("ok"));
+    assert!(checks[0].str("detail").contains("pipx install pymobiledevice3"));
+    // Only mirror decides health; a broken device mode alone stays healthy.
+    assert!(v.bool("healthy"));
+    assert!(out.status.success());
+}
+
+#[test]
+fn setup_check_text_and_json_agree_on_exit_code() {
+    let sb = Sandbox::new("check-agree");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+    let text = run(sb.cmd().args(["setup", "--check"]));
+    let json = run(sb.cmd().args(["setup", "--check", "--json"]));
+    assert_eq!(text.status.code(), json.status.code());
+    assert!(text.stdout.contains("mirror (default mode"));
+    assert!(text.stdout.contains("✓ pymobiledevice3"));
+}
+
+#[test]
+fn setup_json_without_check_is_a_usage_error() {
+    let sb = Sandbox::new("setup-json-alone");
+    let out = run(sb.cmd().args(["setup", "--json"]));
+    assert!(!out.status.success());
+    assert!(out.stderr.contains("--json requires --check"));
+    let v = must_parse(out.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+}
