@@ -9,6 +9,8 @@ mod clipboard;
 mod config;
 mod device;
 mod ffi;
+mod json;
+mod png;
 mod remote;
 mod setup;
 mod window;
