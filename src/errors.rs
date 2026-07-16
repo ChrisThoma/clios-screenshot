@@ -10,6 +10,9 @@ pub struct Fail {
     pub message: String,
     pub hint: Option<&'static str>,
     pub retryable: bool,
+    /// Extra pre-serialized JSON fields (e.g. captures completed before a
+    /// mid-burst failure), appended verbatim to the failure object.
+    pub raw_fields: Vec<(&'static str, String)>,
 }
 
 impl Fail {
@@ -19,6 +22,7 @@ impl Fail {
             message,
             hint: Some("see --help"),
             retryable: false,
+            raw_fields: Vec::new(),
         }
     }
 
@@ -31,17 +35,21 @@ impl Fail {
             message,
             hint,
             retryable,
+            raw_fields: Vec::new(),
         }
     }
 
     pub fn to_json(&self) -> String {
-        Obj::new()
-            .bool("ok", false)
+        let mut obj = Obj::new();
+        obj.bool("ok", false)
             .str("code", self.code)
             .str("message", &self.message)
             .opt_str("hint", self.hint)
-            .bool("retryable", self.retryable)
-            .finish()
+            .bool("retryable", self.retryable);
+        for (key, raw) in &self.raw_fields {
+            obj.raw(key, raw);
+        }
+        obj.finish()
     }
 }
 

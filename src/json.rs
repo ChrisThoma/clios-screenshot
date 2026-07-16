@@ -79,7 +79,6 @@ impl Obj {
     }
 
     /// Insert a pre-built JSON value (array or object) verbatim.
-    #[allow(dead_code)] // wired up with --count / --auto
     pub fn raw(&mut self, key: &str, raw_json: &str) -> &mut Self {
         self.key(key);
         self.buf.push_str(raw_json);
@@ -94,7 +93,6 @@ impl Obj {
 }
 
 /// Build a JSON array from pre-serialized element strings.
-#[allow(dead_code)] // wired up with --count / --auto
 pub fn array<I: IntoIterator<Item = String>>(items: I) -> String {
     let mut buf = String::from("[");
     for (i, item) in items.into_iter().enumerate() {

@@ -305,3 +305,108 @@ fn negative_delay_is_a_usage_error() {
     assert!(!out.status.success());
     assert!(out.stderr.contains("--delay expects"));
 }
+
+// --- --count / --interval ---------------------------------------------------
+
+#[test]
+fn count_streams_one_path_per_line() {
+    let sb = Sandbox::new("count-plain");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let start = std::time::Instant::now();
+    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.2"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(400),
+        "two 0.2s intervals should elapse"
+    );
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "stdout: {}", out.stdout);
+    let unique: std::collections::HashSet<&str> = lines.iter().copied().collect();
+    assert_eq!(unique.len(), 3, "paths must be distinct");
+    for line in &lines {
+        assert!(Path::new(line).is_file(), "each line is a saved file: {line}");
+    }
+}
+
+#[test]
+fn count_json_reports_captures_array() {
+    let sb = Sandbox::new("count-json");
+    sb.install_pmd3_success_shim(10, 10, ONE_DEVICE);
+
+    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.1", "--json"]));
+    assert!(out.status.success(), "stderr: {}", out.stderr);
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "json mode emits a single object");
+    let v = must_parse(lines[0]);
+    assert!(v.bool("ok"));
+    assert_eq!(v.str("mode"), "device");
+    assert_eq!(v.u64("count"), 3);
+    let captures = v.arr("captures");
+    assert_eq!(captures.len(), 3);
+    for c in captures {
+        assert!(Path::new(c.str("path")).is_file());
+        assert_eq!(c.u64("width"), 10);
+        assert!(c.get("created_at").is_some());
+    }
+}
+
+#[test]
+fn count_mid_burst_failure_keeps_completed_captures() {
+    let sb = Sandbox::new("count-midburst");
+    // Succeeds twice, then fails: a counter file tracks screenshot calls.
+    let fixture = sb.root.join("fixture.png");
+    write_fake_png(&fixture, 10, 10);
+    let counter = sb.root.join("calls");
+    sb.install_shim(
+        "pymobiledevice3",
+        &format!(
+            r#"if [ "$1" = "usbmux" ]; then echo '[{{"Identifier": "X"}}]'; exit 0; fi
+calls=$(cat "{counter}" 2>/dev/null || echo 0)
+calls=$((calls + 1))
+echo "$calls" > "{counter}"
+if [ "$calls" -gt 2 ]; then echo "NoDeviceConnectedError" >&2; exit 1; fi
+for a in "$@"; do path="$a"; done
+cp "{fixture}" "$path"
+"#,
+            counter = counter.display(),
+            fixture = fixture.display(),
+        ),
+    );
+
+    // Plain mode: the two completed paths are already on stdout.
+    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.1"]));
+    assert!(!out.status.success());
+    assert_eq!(out.stdout.lines().count(), 2, "stdout: {}", out.stdout);
+    assert!(out.stderr.contains("error:"));
+
+    // JSON mode: failure object carries the completed captures.
+    std::fs::remove_file(&counter).unwrap();
+    let out = run(sb.cmd().args(["--device", "--count", "3", "--interval", "0.1", "--json"]));
+    assert!(!out.status.success());
+    let v = must_parse(out.stdout.trim());
+    assert!(!v.bool("ok"));
+    assert_eq!(v.str("code"), "no_device");
+    assert_eq!(v.arr("captures").len(), 2);
+}
+
+#[test]
+fn count_rejected_for_clipboard_and_remote() {
+    let sb = Sandbox::new("count-conflicts");
+    let clip = run(sb.cmd().args(["--clipboard", "--count", "2"]));
+    assert!(!clip.status.success());
+    assert!(clip.stderr.contains("--count only applies"));
+
+    let remote = run(sb.cmd().args(["--remote", "--count", "2", "--json"]));
+    assert!(!remote.status.success());
+    let v = must_parse(remote.stdout.trim());
+    assert_eq!(v.str("code"), "usage");
+}
+
+#[test]
+fn interval_without_count_is_a_usage_error() {
+    let sb = Sandbox::new("interval-alone");
+    let out = run(sb.cmd().args(["--device", "--interval", "1"]));
+    assert!(!out.status.success());
+    assert!(out.stderr.contains("--interval requires --count"));
+}

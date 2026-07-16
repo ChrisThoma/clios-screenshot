@@ -86,6 +86,8 @@ struct Args {
     json: bool,
     label: Option<String>,
     delay: f64,
+    count: u32,
+    interval: Option<f64>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -101,6 +103,8 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
         json: false,
         label: None,
         delay: 0.0,
+        count: 1,
+        interval: None,
     };
     let set_mode = |args: &mut Args, mode: Mode, flag: &str| {
         if args.mode != Mode::Mirror {
@@ -131,6 +135,27 @@ fn parse_args_from(it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .ok()
                     .filter(|d| d.is_finite() && *d >= 0.0)
                     .ok_or(format!("--delay expects a non-negative number of seconds, got: {value}"))?;
+            }
+            "--count" => {
+                let value = it
+                    .next()
+                    .ok_or(format!("{arg} requires a number of captures"))?;
+                args.count = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .ok_or(format!("--count expects a positive integer, got: {value}"))?;
+            }
+            "--interval" => {
+                let value = it
+                    .next()
+                    .ok_or(format!("{arg} requires a number of seconds"))?;
+                let interval = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .ok_or(format!("--interval expects a positive number of seconds, got: {value}"))?;
+                args.interval = Some(interval);
             }
             "--clipboard" => set_mode(&mut args, Mode::Clipboard, "--clipboard")?,
             "--device" => set_mode(&mut args, Mode::Device, "--device")?,
@@ -169,9 +194,33 @@ fn validate(args: &Args) -> Result<(), String> {
         if args.wait > 0 {
             return Err("--wait does not apply to --last".to_string());
         }
+        if args.count > 1 || args.interval.is_some() {
+            return Err("--count/--interval do not apply to --last".to_string());
+        }
     }
     if args.wait > 0 && !matches!(args.mode, Mode::Clipboard | Mode::Remote) {
         return Err("--wait only applies to --clipboard and --remote".to_string());
+    }
+    if args.count > 1 && matches!(args.mode, Mode::Clipboard | Mode::Remote) {
+        return Err(
+            "--count only applies to mirror and --device captures (clipboard and remote \
+             need a human step per shot)"
+                .to_string(),
+        );
+    }
+    if args.interval.is_some() && args.count < 2 {
+        return Err("--interval requires --count 2 or more".to_string());
+    }
+    if args.count > 1 {
+        if let Some(p) = &args.output {
+            let treat_as_dir = p.is_dir() || p.to_string_lossy().ends_with('/');
+            if !treat_as_dir {
+                return Err(
+                    "--count needs -o to be a directory (or omitted), not a fixed file"
+                        .to_string(),
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -352,13 +401,23 @@ impl CaptureInfo {
             .u64("bytes", self.bytes)
             .str("created_at", &self.created_at);
     }
+
+    fn to_json(&self) -> String {
+        let mut obj = json::Obj::new();
+        self.fill_json(&mut obj);
+        obj.finish()
+    }
+}
+
+fn captures_json(captures: &[CaptureInfo]) -> String {
+    json::array(captures.iter().map(CaptureInfo::to_json))
 }
 
 struct Outcome {
-    /// Capture mode that produced the file; None for --last.
+    /// Capture mode that produced the files; None for --last.
     mode: Option<&'static str>,
     label: Option<String>,
-    info: CaptureInfo,
+    captures: Vec<CaptureInfo>,
     duration_ms: u128,
 }
 
@@ -368,9 +427,23 @@ impl Outcome {
         obj.bool("ok", true);
         obj.opt_str("mode", self.mode);
         obj.opt_str("label", self.label.as_deref());
-        self.info.fill_json(&mut obj);
+        match self.captures.as_slice() {
+            // Single capture keeps the flat shape agents parse most often.
+            [only] => {
+                only.fill_json(&mut obj);
+            }
+            many => {
+                obj.u64("count", many.len() as u64);
+                obj.raw("captures", &captures_json(many));
+            }
+        }
         obj.u64("duration_ms", self.duration_ms as u64);
         obj.finish()
+    }
+
+    /// The final path — what plain mode's contract promises as the last line.
+    fn last_path(&self) -> &Path {
+        &self.captures.last().expect("outcome has captures").path
     }
 }
 
@@ -424,7 +497,7 @@ fn run(args: Args) -> Result<Outcome, Fail> {
         return Ok(Outcome {
             mode: None,
             label: None,
-            info: CaptureInfo::describe(&path, iso8601_from_epoch(mtime)),
+            captures: vec![CaptureInfo::describe(&path, iso8601_from_epoch(mtime))],
             duration_ms: started.elapsed().as_millis(),
         });
     }
@@ -435,20 +508,43 @@ fn run(args: Args) -> Result<Outcome, Fail> {
     }
 
     let name = mode_name(args.mode);
-    let path = resolve_output(args.output, args.label.as_deref())
-        .map_err(|m| Fail::classify(Some(name), m))?;
-    capture_once(args.mode, &path, args.wait).map_err(|m| Fail::classify(Some(name), m))?;
-    let info = CaptureInfo::describe(&path, iso8601_from_epoch(epoch_now()));
-    if info.width.is_none() {
-        eprintln!(
-            "warning: saved file does not look like a PNG: {}",
-            info.path.display()
-        );
+    let mut captures: Vec<CaptureInfo> = Vec::with_capacity(args.count as usize);
+    for i in 0..args.count {
+        if i > 0 {
+            let interval = args.interval.unwrap_or(1.0);
+            eprintln!("⧗ waiting {interval}s before capture {} of {}", i + 1, args.count);
+            std::thread::sleep(std::time::Duration::from_secs_f64(interval));
+        }
+        let attempt = resolve_output(args.output.clone(), args.label.as_deref())
+            .and_then(|path| capture_once(args.mode, &path, args.wait).map(|()| path));
+        let path = match attempt {
+            Ok(path) => path,
+            Err(m) => {
+                let mut fail = Fail::classify(Some(name), m);
+                // A mid-burst failure still reports what was saved.
+                if !captures.is_empty() {
+                    fail.raw_fields.push(("captures", captures_json(&captures)));
+                }
+                return Err(fail);
+            }
+        };
+        let info = CaptureInfo::describe(&path, iso8601_from_epoch(epoch_now()));
+        if info.width.is_none() {
+            eprintln!(
+                "warning: saved file does not look like a PNG: {}",
+                info.path.display()
+            );
+        }
+        // Stream each path as it lands; the last line stays a saved path.
+        if !args.json && args.count > 1 {
+            println!("{}", info.path.display());
+        }
+        captures.push(info);
     }
     Ok(Outcome {
         mode: Some(name),
         label: args.label,
-        info,
+        captures,
         duration_ms: started.elapsed().as_millis(),
     })
 }
@@ -517,8 +613,9 @@ fn main() {
         Ok(outcome) => {
             if json_requested {
                 println!("{}", outcome.to_json());
-            } else {
-                println!("{}", outcome.info.path.display());
+            } else if outcome.captures.len() == 1 {
+                // Multi-capture runs already streamed their paths.
+                println!("{}", outcome.last_path().display());
             }
         }
         Err(fail) => {
@@ -624,6 +721,42 @@ mod tests {
     #[test]
     fn parse_rejects_conflicting_modes() {
         assert!(parse(&["--clipboard", "--device"]).is_err());
+    }
+
+    #[test]
+    fn parse_accepts_count_and_interval_for_batch_modes() {
+        let args = parse(&["--count", "3", "--interval", "0.5"]).unwrap();
+        assert_eq!(args.count, 3);
+        assert_eq!(args.interval, Some(0.5));
+        assert!(parse(&["--device", "--count", "2"]).is_ok());
+    }
+
+    #[test]
+    fn parse_rejects_bad_count_values() {
+        assert!(parse(&["--count", "0"]).is_err());
+        assert!(parse(&["--count", "-2"]).is_err());
+        assert!(parse(&["--count", "abc"]).is_err());
+        assert!(parse(&["--count"]).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_count_for_manual_modes() {
+        assert!(parse(&["--clipboard", "--count", "2"]).is_err());
+        assert!(parse(&["--remote", "--count", "2"]).is_err());
+        assert!(parse(&["--last", "--count", "2"]).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_interval_without_count() {
+        assert!(parse(&["--interval", "1"]).is_err());
+        assert!(parse(&["--count", "1", "--interval", "1"]).is_err());
+        assert!(parse(&["--interval", "0"]).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_count_with_fixed_output_file() {
+        assert!(parse(&["--count", "2", "-o", "/tmp/fixed.png"]).is_err());
+        assert!(parse(&["--count", "2", "-o", "/tmp/somewhere/"]).is_ok());
     }
 
     #[test]
