@@ -50,4 +50,4 @@ Cases the JSON `hint` doesn't fully cover:
 
 ## If the binary is missing
 
-Try `~/Development/ios_screenshot/target/release/clios-screenshot`; if that doesn't exist either: `cargo install clios-screenshot` (or `cargo install --path ~/Development/ios_screenshot`).
+Install it with `cargo install clios-screenshot` (or, from a checkout of the repo, `cargo install --path .`), then have the user run `clios-screenshot setup` once.
