@@ -25,6 +25,8 @@ The core is a zero-dependency Rust binary that drives Apple's own machinery
 (iPhone Mirroring, `screencapture`, Universal Clipboard, Shortcuts) instead of
 reverse-engineered device protocols.
 
+More about it: [individuation.dev/projects/clios-screenshot](https://individuation.dev/projects/clios-screenshot/).
+
 ![clios-screenshot capturing an iPhone from the terminal](https://raw.githubusercontent.com/ChrisThoma/clios-screenshot/main/assets/demo.png)
 
 ## Install
