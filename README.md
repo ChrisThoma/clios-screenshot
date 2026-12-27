@@ -85,10 +85,11 @@ $ clios-screenshot --device
 
 Pulls the screenshot straight off the phone via
 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3), even
-mid-interaction. One-time: `pipx install pymobiledevice3`, Developer Mode on
-the phone, and on iOS 17+ a tunnel in a second terminal:
-`sudo pymobiledevice3 remote tunneld` (leave it running). Every error message
-names the missing piece.
+mid-interaction. One-time: `pipx install pymobiledevice3` and Developer Mode
+on the phone. On iOS 17+ it needs a tunnel, which pymobiledevice3 10 and later
+makes on its own, without root. If you see a tunnel error, run
+`pipx upgrade pymobiledevice3` first. Every error message names the missing
+piece.
 
 ### `--remote`: wireless, zero taps
 
@@ -195,12 +196,12 @@ Failures (exit 1) are structured too, and still echo `error: ...` on stderr:
 | `no_window` | Mirroring window missing/minimized/unpaired | yes |
 | `no_device` | No trusted iPhone on USB (or Developer Mode off) | no |
 | `tool_missing` | pymobiledevice3 not installed | no |
-| `tunnel_required` | iOS 17+ needs `sudo pymobiledevice3 remote tunneld` | no |
+| `tunnel_required` | No tunnel on iOS 17+; run `pipx upgrade pymobiledevice3`, which makes its own | no |
 | `shortcut_missing` | `--remote` trigger shortcut absent | no |
 | `timeout` | Waited-for image never arrived | yes |
 | `no_clipboard_image` | `--clipboard` with nothing to save | yes |
 | `no_screenshots` | `--last` found nothing | no |
-| `capture_failed` | The capture tool itself failed | yes |
+| `capture_failed` | The capture tool itself failed | yes, except when `--auto` ran out of modes |
 | `io` | Couldn't write/move the file | no |
 | `unknown` | Anything else | no |
 
@@ -256,14 +257,16 @@ $ ln -s "$(pwd)/skills/clios-screenshot" ~/.claude/skills/clios-screenshot
 | Capture is empty / "produced no image" | Grant Screen Recording to your terminal: System Settings → Privacy & Security → Screen & System Audio Recording |
 | Mirror capture shows a paused/"Connecting" screen | Phone was in use or session was starting; use `--device`/`--remote`/`--clipboard`, or rerun |
 | `window exists but is not on screen` | Un-minimize it: `open -a "iPhone Mirroring"` |
-| `--device` mentions a tunnel | `sudo pymobiledevice3 remote tunneld` in another terminal, leave it running |
+| `--device` mentions a tunnel | Upgrade it: `pipx upgrade pymobiledevice3`. Versions before 10 need `sudo pymobiledevice3 remote tunneld` running in another terminal |
 | `--remote` times out | Phone automation missing or Focus not shared across devices: run `clios-screenshot setup remote` |
 | Anything else | `clios-screenshot setup --check` |
 
 ## Notes
 
-- macOS 15+ (iPhone Mirroring). Default mode is iPhone-only; `--device` also
-  works with iPads.
+- macOS 15+. The default mode uses iPhone Mirroring, which needs iOS 18+ on
+  the phone and a Mac with Apple silicon or a T2 chip, and
+  [isn't available in the EU](https://support.apple.com/120421). It is
+  iPhone-only; `--device` also works with iPads.
 - Mirror captures are at the mirroring window's Retina resolution; the other
   three modes give native device pixels.
 - Why not talk to the phone directly? The iOS 17+ USB stack (RemoteXPC/DVT)

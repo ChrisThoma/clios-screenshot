@@ -144,6 +144,13 @@ fn check_clipboard() -> ModeReport {
     }
 }
 
+/// A note, not a check: a current pymobiledevice3 makes its own tunnel, so a
+/// missing tunneld is no fault.
+const TUNNEL_NOTES: [&str; 2] = [
+    "     tunnel error on iOS 17+? run: pipx upgrade pymobiledevice3",
+    "     (versions before 10 need `sudo pymobiledevice3 remote tunneld` running in another terminal)",
+];
+
 fn check_device() -> ModeReport {
     let tool = device::find_pymobiledevice3();
     let mut checks = vec![Check::new(
@@ -168,10 +175,7 @@ fn check_device() -> ModeReport {
         header: "device (--device: zero-tap capture over USB, works while phone is in use)",
         ready,
         checks,
-        notes: vec![
-            "     on iOS 17+ a tunnel must be running: sudo pymobiledevice3 remote tunneld"
-                .to_string(),
-        ],
+        notes: TUNNEL_NOTES.map(String::from).to_vec(),
     }
 }
 
@@ -492,13 +496,16 @@ fn setup_device(wizard: bool) -> Result<(), String> {
             Err(e) => {
                 status(false, "live device capture", &e);
                 println!(
-                    "     if that mentioned a tunnel: run `sudo pymobiledevice3 remote tunneld`"
+                    "     if that mentioned a tunnel: run `pipx upgrade pymobiledevice3`, then retry."
                 );
-                println!("     in another terminal, leave it running, then retry.");
+                println!(
+                    "     can't upgrade? run `sudo pymobiledevice3 remote tunneld` in another"
+                );
+                println!("     terminal, leave it running, then retry.");
             }
         }
     } else if !wizard {
-        println!("     on iOS 17+ a tunnel must be running: sudo pymobiledevice3 remote tunneld");
+        println!("{}", TUNNEL_NOTES.join("\n"));
     }
     Ok(())
 }

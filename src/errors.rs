@@ -81,7 +81,7 @@ fn taxonomy(mode: Option<&str>, message: &str) -> (&'static str, Option<&'static
     if message.contains("need a tunnel") {
         return (
             "tunnel_required",
-            Some("in another terminal run: sudo pymobiledevice3 remote tunneld"),
+            Some("run: pipx upgrade pymobiledevice3 (versions before 10 need sudo pymobiledevice3 remote tunneld running in another terminal)"),
             false,
         );
     }

@@ -42,8 +42,10 @@ fn diagnose(stderr: &str) -> String {
             .to_string();
     }
     if lower.contains("tunneld") || lower.contains("tunnel") || lower.contains("rsd") {
-        return "Developer services on iOS 17+ need a tunnel. In another terminal run: \
-                sudo pymobiledevice3 remote tunneld   (leave it running), then retry."
+        return "Developer services on iOS 17+ need a tunnel, which pymobiledevice3 10 and \
+                later makes on its own. Run: pipx upgrade pymobiledevice3, then retry. If you \
+                can't upgrade, run this in another terminal and leave it running: \
+                sudo pymobiledevice3 remote tunneld"
             .to_string();
     }
     if lower.contains("developer mode") || lower.contains("developermode") {
@@ -250,6 +252,18 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\ncat <<'EOF'\n{stdout}\nEOF\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn tunnel_errors_suggest_upgrading_before_tunneld() {
+        let message = diagnose("ERROR Unable to connect to Tunneld");
+        // errors.rs keys the tunnel_required code on this phrase.
+        assert!(message.contains("need a tunnel"));
+        // setup shows only the last line of a failure.
+        assert_eq!(message.lines().count(), 1);
+        let upgrade = message.find("pipx upgrade pymobiledevice3").unwrap();
+        let tunneld = message.find("sudo pymobiledevice3 remote tunneld").unwrap();
+        assert!(upgrade < tunneld);
     }
 
     #[test]

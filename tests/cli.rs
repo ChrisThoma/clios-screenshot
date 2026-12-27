@@ -238,7 +238,12 @@ fn json_capture_failure_reports_stable_code() {
     assert_eq!(v.str("code"), "tunnel_required");
     assert!(!v.bool("retryable"));
     assert!(v.str("message").contains("tunnel"));
-    assert!(v.str("hint").contains("tunneld"));
+    let hint = v.str("hint");
+    assert!(
+        hint.starts_with("run: pipx upgrade pymobiledevice3"),
+        "upgrading comes first: {hint}"
+    );
+    assert!(hint.contains("sudo pymobiledevice3 remote tunneld"));
     assert!(
         out.stderr.contains("error:"),
         "error still mirrored to stderr"
@@ -546,6 +551,10 @@ fn setup_check_json_reports_all_modes() {
     assert!(checks[0].bool("ok"));
     assert_eq!(checks[1].str("name"), "iphone_on_usb");
     assert!(checks[1].bool("ok"));
+    // No tunneld is running here: that is a note, never a failed check.
+    assert_eq!(checks.len(), 2);
+    let notes = format!("{:?}", device.arr("notes"));
+    assert!(notes.contains("pipx upgrade pymobiledevice3"), "{notes}");
 
     let clipboard = &modes[1];
     assert!(clipboard.bool("ready"), "clipboard mode needs no install");
@@ -721,6 +730,7 @@ fn auto_with_unknown_udid_fails_without_falling_back() {
     let v = must_parse(out.stdout.trim());
     assert!(!v.bool("ok"));
     assert_eq!(v.str("code"), "capture_failed");
+    assert!(!v.bool("retryable"), "no modes left, so nothing to retry");
     let attempts = v.arr("attempts");
     assert_eq!(attempts.len(), 3);
     for a in attempts {

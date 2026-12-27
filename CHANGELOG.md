@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- Tunnel errors on iOS 17+ now say to run `pipx upgrade pymobiledevice3`
+  first: version 10 and later makes its own tunnel without root. Running
+  `sudo pymobiledevice3 remote tunneld` is the fallback for older versions.
+  The `tunnel_required` code and the JSON shape are unchanged.
+
 ## [0.5.1] - 2026-07-16
 
 ### Changed
