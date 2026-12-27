@@ -4,13 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.2] - 2026-12-27
 
 ### Changed
 - Tunnel errors on iOS 17+ now say to run `pipx upgrade pymobiledevice3`
   first: version 10 and later makes its own tunnel without root. Running
   `sudo pymobiledevice3 remote tunneld` is the fallback for older versions.
   The `tunnel_required` code and the JSON shape are unchanged.
+- The README lists what iPhone Mirroring needs: iOS 18+, a Mac with Apple
+  silicon or a T2 chip, and not available in the EU.
 
 ## [0.5.1] - 2026-07-16
 
@@ -106,6 +108,7 @@ All notable changes to this project are documented here. The format follows
   with a zero-dependency Rust binary. The saved PNG's absolute path is
   always the last line on stdout.
 
+[0.5.2]: https://github.com/ChrisThoma/clios-screenshot/releases/tag/v0.5.2
 [0.5.1]: https://github.com/ChrisThoma/clios-screenshot/releases/tag/v0.5.1
 [0.5.0]: https://github.com/ChrisThoma/clios-screenshot/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ChrisThoma/clios-screenshot/releases/tag/v0.4.0
